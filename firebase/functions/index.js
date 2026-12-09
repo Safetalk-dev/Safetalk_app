@@ -314,11 +314,11 @@ exports.generateAgoraToken = onCall({ secrets: [agoraAppId, agoraAppCertificate]
   const appId = agoraAppId.value();
   const appCert = agoraAppCertificate.value();
 
-  if (!appId || !appCert || appId.length < 10 || appCert.length < 10) {
+  if (!appId || !appCert || appId.length < 20 || appCert.length < 20) {
     // Fail closed. Issuing a mock token only produces a silent, broken call.
     throw new HttpsError(
       "failed-precondition",
-      "Voice calling is not configured. Set the AGORA_APP_ID and AGORA_APP_CERTIFICATE secrets."
+      "Voice calling is not configured. Set a real AGORA_APP_ID (about 32 characters) and AGORA_APP_CERTIFICATE."
     );
   }
 
