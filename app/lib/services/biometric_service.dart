@@ -1,7 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 
+/// App-lock settings.
+///
+/// NOTE: the fingerprint dialog in this build is a visual prototype, not a real
+/// platform biometric check. It is therefore disabled on mobile: showing a lock
+/// screen that any tap can dismiss would falsely imply the data is protected.
+/// Desktop keeps the prototype behind the same flag for demos only.
 class BiometricService {
   static final BiometricService _instance = BiometricService._internal();
   factory BiometricService() => _instance;
@@ -10,18 +18,32 @@ class BiometricService {
   }
 
   bool _isEnabled = false;
-  bool get isEnabled => _isEnabled;
+
+  /// True only where the (prototype) lock is actually allowed to run.
+  bool get isEnabled => _isEnabled && isSupported;
+
+  /// Real device biometrics are not wired up yet, so the shield is unavailable
+  /// on Android/iOS rather than silently faking a successful unlock.
+  bool get isSupported =>
+      !kIsWeb &&
+      defaultTargetPlatform != TargetPlatform.android &&
+      defaultTargetPlatform != TargetPlatform.iOS;
 
   static const String _filename = 'biometrics.json';
 
   Future<void> setEnabled(bool value) async {
-    _isEnabled = value;
+    _isEnabled = value && isSupported;
     await _saveSettings();
+  }
+
+  Future<File> _settingsFile() async {
+    final dir = await getApplicationSupportDirectory();
+    return File('${dir.path}/$_filename');
   }
 
   Future<void> loadSettings() async {
     try {
-      final file = File('data/$_filename');
+      final file = await _settingsFile();
       if (file.existsSync()) {
         final data = jsonDecode(await file.readAsString());
         _isEnabled = data['enabled'] ?? false;
@@ -33,11 +55,8 @@ class BiometricService {
 
   Future<void> _saveSettings() async {
     try {
-      final dir = Directory('data');
-      if (!dir.existsSync()) {
-        dir.createSync(recursive: true);
-      }
-      final file = File('data/$_filename');
+      final file = await _settingsFile();
+      await file.parent.create(recursive: true);
       await file.writeAsString(jsonEncode({'enabled': _isEnabled}));
     } catch (e) {
       debugPrint('Error saving biometric settings: $e');

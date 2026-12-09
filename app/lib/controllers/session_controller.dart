@@ -29,6 +29,16 @@ class SessionController extends ChangeNotifier {
   factory SessionController() => _instance;
   SessionController._internal();
 
+  /// Closed-beta switch.
+  ///
+  /// When true (the default for the 10-day launch), an accepted request starts
+  /// the session immediately and the in-app payment step is skipped. Build with
+  /// `--dart-define=BETA_MODE=false` once server-verified payments are ready.
+  static const bool betaMode = bool.fromEnvironment(
+    'BETA_MODE',
+    defaultValue: true,
+  );
+
   // ── Firebase User Identity ────────────────────────────────────────────────
   String? _firebaseUid;
   String? _firebaseEmail;
@@ -113,6 +123,14 @@ class SessionController extends ChangeNotifier {
       'Having deep anxiety regarding upcoming exams. Need a calm, non-judgmental space to talk.';
   String get seekerConcern => _seekerConcern;
 
+  /// Languages the seeker prefers, written onto the session so the server-side
+  /// matcher can enforce language compatibility instead of falling back to any
+  /// online listener.
+  List<String> _seekerLanguages = const [];
+  set seekerLanguages(List<String> langs) {
+    _seekerLanguages = List.unmodifiable(langs);
+  }
+
   // Payment amount in rupees (₹150 for Razorpay)
   final int sessionAmount = 150;
 
@@ -137,37 +155,59 @@ class SessionController extends ChangeNotifier {
     _phase = SessionPhase.seekerRequesting;
     notifyListeners();
 
+    // Fix: the seeker identity bootstrap was never called anywhere, so no real
+    // session document was ever created. Ensure it is initialized before we try
+    // to write the request to Firestore.
+    if (_firebaseUid == null) {
+      try {
+        await initFromFirebaseUser();
+      } catch (e) {
+        // No Firebase app (unit tests) or a transient auth failure: stay in the
+        // local state-machine mode instead of crashing the request screen.
+        debugPrint('Session identity bootstrap unavailable: $e');
+      }
+    }
+
     if (_firebaseUid != null) {
-      _currentSessionId = await SessionService().createSessionRequest(
-        seekerId: _firebaseUid!,
-        seekerMoniker: moniker,
-        seekerMoodTag: moodTag,
-        seekerConcern: concern,
-        sessionType: sessionType.name,
-      );
+      try {
+        _currentSessionId = await SessionService().createSessionRequest(
+          seekerId: _firebaseUid!,
+          seekerMoniker: moniker,
+          seekerMoodTag: moodTag,
+          seekerConcern: concern,
+          sessionType: sessionType.name,
+          languages: _seekerLanguages,
+        );
 
-      _sessionSub?.cancel();
-      _sessionSub = SessionService().streamSession(_currentSessionId!).listen((
-        session,
-      ) {
-        if (session == null) return;
+        _sessionSub?.cancel();
+        _sessionSub = SessionService().streamSession(_currentSessionId!).listen((
+          session,
+        ) {
+          if (session == null) return;
 
-        if (session.status == 'payment_pending') {
-          _phase = SessionPhase.paymentPending;
-          _listenerName = session.listenerId ?? 'Matched Listener';
-          notifyListeners();
-        } else if (session.status == 'active') {
-          _phase = SessionPhase.callActive;
-          notifyListeners();
-        } else if (session.status == 'completed') {
-          _phase = SessionPhase.callEnded;
-          notifyListeners();
-        } else if (session.status == 'rejected' ||
-            session.status == 'cancelled') {
-          _phase = SessionPhase.idle;
-          notifyListeners();
-        }
-      });
+          if (session.status == 'payment_pending') {
+            _phase = SessionPhase.paymentPending;
+            _listenerName = session.listenerId ?? 'Matched Listener';
+            notifyListeners();
+          } else if (session.status == 'active') {
+            _phase = SessionPhase.callActive;
+            notifyListeners();
+          } else if (session.status == 'completed') {
+            _phase = SessionPhase.callEnded;
+            notifyListeners();
+          } else if (session.status == 'rejected' ||
+              session.status == 'cancelled') {
+            _phase = SessionPhase.idle;
+            notifyListeners();
+          }
+        });
+      } catch (e) {
+        // If the request cannot be written (offline, rules, auth race), do not
+        // leave the UI stuck on an endless "searching" spinner.
+        debugPrint('Failed to create session request: $e');
+        _phase = SessionPhase.idle;
+        notifyListeners();
+      }
     }
   }
 
@@ -191,11 +231,16 @@ class SessionController extends ChangeNotifier {
   }) {
     final targetId = sessionId ?? _currentSessionId;
     if (targetId != null) {
-      SessionService().acceptSession(targetId);
+      SessionService().acceptSession(
+        targetId,
+        startImmediately: betaMode,
+      );
       _currentSessionId = targetId; // Sync for listener side
     }
     _listenerName = acceptingListenerName;
-    _phase = SessionPhase.paymentPending;
+    _phase = betaMode
+        ? SessionPhase.callActive
+        : SessionPhase.paymentPending;
     notifyListeners();
   }
 

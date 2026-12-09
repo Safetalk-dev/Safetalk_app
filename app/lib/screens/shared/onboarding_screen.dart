@@ -110,8 +110,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
     try {
       await UserService().createUser(newUser);
-      // The StreamBuilder in AuthWrapper will automatically reconstruct
-      // and fetch the newly created UserModel, routing to the correct layout.
+      // AuthWrapper listens to users/{uid} in real time, so it re-routes to
+      // the correct layout as soon as this write lands.
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

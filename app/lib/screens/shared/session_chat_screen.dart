@@ -1322,11 +1322,25 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
       context: context,
       targetName: seekerName,
       isReportingListener: false,
-      onSubmit: (reason, details) {
+      onSubmit: (reason, details) async {
+        try {
+          await SessionService().submitSafetyReport(
+            reporterId: widget.myUid,
+            isReportingListener: false,
+            targetName: seekerName,
+            sessionId: widget.sessionId,
+            reason: reason,
+            details: details,
+          );
+        } catch (e) {
+          debugPrint('Failed to submit safety report: $e');
+        }
+
+        if (!context.mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Report submitted securely. Thank you for keeping space safe.',
+              'Report submitted securely. Our safety team will review it.',
               style: SafeTalkTheme.bodyStyle(
                 color: SafeTalkTheme.bgMidnight,
                 bold: true,

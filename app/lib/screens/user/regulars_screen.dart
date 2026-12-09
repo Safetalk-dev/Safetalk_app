@@ -72,7 +72,9 @@ class UserRegularsScreen extends StatelessWidget {
                 type: SessionType.messages,
                 title: 'Messages Session',
                 duration: '10 min duration',
-                price: '₹150 / session',
+                price: SessionController.betaMode
+                    ? 'Free during beta'
+                    : '₹150 / session',
                 icon: Icons.chat_bubble_outline_rounded,
                 color: SafeTalkTheme.brandTerracotta,
               ),
@@ -82,7 +84,9 @@ class UserRegularsScreen extends StatelessWidget {
                 type: SessionType.voiceCall,
                 title: 'Voice Call Session',
                 duration: '10 min duration',
-                price: '₹150 / session',
+                price: SessionController.betaMode
+                    ? 'Free during beta'
+                    : '₹150 / session',
                 icon: Icons.phone_outlined,
                 color: SafeTalkTheme.brandSage,
               ),
@@ -92,7 +96,9 @@ class UserRegularsScreen extends StatelessWidget {
                 type: SessionType.videoCall,
                 title: 'Video Call Session',
                 duration: '7 min duration',
-                price: '₹150 / session',
+                price: SessionController.betaMode
+                    ? 'Free during beta'
+                    : '₹150 / session',
                 icon: Icons.videocam_outlined,
                 color: SafeTalkTheme.brandGold,
                 isComingSoon: true,

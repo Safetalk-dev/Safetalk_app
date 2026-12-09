@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/breathing_pulse.dart';
 import '../../widgets/haptic_touchable.dart';
@@ -105,7 +106,19 @@ class _RequestListenerScreenState extends State<RequestListenerScreen> {
     if (!mounted) return;
     final phase = SessionController().phase;
 
-    // Listener just accepted → jump to payment UI
+    // Closed beta: the listener's accept moves the session straight to active
+    // (no in-app payment). Connect immediately.
+    if (phase == SessionPhase.callActive && !_matchFound) {
+      _matchFound = true;
+      _matchingTimer?.cancel();
+      final listenerName = SessionController().listenerName.isNotEmpty
+          ? SessionController().listenerName
+          : 'Listener';
+      widget.onMatched(listenerName);
+      return;
+    }
+
+    // Listener just accepted → jump to payment UI (paid mode only).
     if (phase == SessionPhase.paymentPending && !_matchFound) {
       setState(() {
         _currentStep = _matchingSteps.length - 1;
@@ -213,8 +226,36 @@ class _RequestListenerScreenState extends State<RequestListenerScreen> {
     );
   }
 
-  Widget _buildPaymentMethodCard(String id, String label, IconData icon) {
-    final isSelected = _selectedPaymentMethod == id;
+  Widget _buildConnectingView() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 24.0),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const BreathingPulse(size: 140, showText: false),
+            const SizedBox(height: 32),
+            Text(
+              'Match confirmed. Connecting your session…',
+              textAlign: TextAlign.center,
+              style: SafeTalkTheme.headingStyle(
+                color: SafeTalkTheme.textPrimary,
+              ).copyWith(fontSize: 18),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Please keep this screen open.',
+              style: SafeTalkTheme.captionStyle(
+                color: SafeTalkTheme.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPaymentMethodCard(String id, String label, IconData icon) {    final isSelected = _selectedPaymentMethod == id;
     return HapticTouchable(
       onTap: () => setState(() => _selectedPaymentMethod = id),
       child: AnimatedContainer(
@@ -273,6 +314,13 @@ class _RequestListenerScreenState extends State<RequestListenerScreen> {
   Widget _buildMainContent(BuildContext context) {
     if (_isProcessingPayment) {
       return _buildPaymentProcessingView();
+    }
+
+    // Closed beta: there is no in-app payment. The listener's accept already
+    // moved the session to active and onMatched() is navigating, so never
+    // render the paid checkout screen.
+    if (_matchFound && SessionController.betaMode) {
+      return _buildConnectingView();
     }
 
     // ── PAYMENT SCREEN (after listener accepts) ─────────────────────────────
@@ -495,15 +543,25 @@ class _RequestListenerScreenState extends State<RequestListenerScreen> {
                 child: HapticTouchable(
                   onTap: () {
                     if (RazorpayService().isNativeSupported) {
+                      final sessionId = SessionController().currentSessionId;
+                      if (sessionId == null) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Still connecting to your companion. Please wait a moment.',
+                            ),
+                          ),
+                        );
+                        return;
+                      }
+                      final currentUser = FirebaseAuth.instance.currentUser;
                       // Trigger real Razorpay Native sheet on Mobile
                       RazorpayService().openCheckout(
-                        amountInRupees: 150,
+                        amountInRupees: SessionController().sessionAmount,
                         description: 'SafeTalk Peer Support Session',
-                        userEmail: 'seeker@safetalk.org',
-                        userPhone: '9999999999',
-                        sessionId:
-                            SessionController().currentSessionId ??
-                            'mock_session_id',
+                        userEmail: currentUser?.email ?? '',
+                        userPhone: currentUser?.phoneNumber ?? '',
+                        sessionId: sessionId,
                       );
                     } else if (kDebugMode) {
                       // Trigger simulated overlay on Desktop/Web in debug mode only

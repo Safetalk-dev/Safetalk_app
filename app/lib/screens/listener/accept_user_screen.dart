@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../../theme/tokens.dart';
 import '../../controllers/session_controller.dart';
 import '../shared/session_chat_screen.dart';
@@ -34,6 +35,10 @@ class _AcceptUserScreenState extends State<AcceptUserScreen> {
   int _paymentSecondsElapsed = 0;
   Timer? _paymentTimer;
 
+  /// Prevents double-launching the call when the active status triggers
+  /// multiple listener ticks.
+  bool _callLaunched = false;
+
   @override
   void initState() {
     super.initState();
@@ -42,6 +47,12 @@ class _AcceptUserScreenState extends State<AcceptUserScreen> {
     if (SessionController().phase == SessionPhase.paymentPending) {
       _startPaymentTimer();
     }
+    // The screen may be (re)built after the session already became active
+    // (e.g. the listener was on another tab). Handle that after first frame
+    // so navigation is safe.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onSessionChanged();
+    });
   }
 
   void _startPaymentTimer() {
@@ -80,9 +91,14 @@ class _AcceptUserScreenState extends State<AcceptUserScreen> {
       _paymentTimer = null;
     }
 
-    // If payment succeeded → launch call for listener side
+    // Session is active → launch call for listener side. Guard against double
+    // navigation (this fires on every stream/controller tick while active).
     if (widget.currentRequest?.status == 'active') {
-      _launchCallAsListener();
+      if (!_callLaunched) {
+        _callLaunched = true;
+        _launchCallAsListener();
+      }
+      return;
     }
 
     // If seeker cancelled, reset the request card
@@ -90,6 +106,7 @@ class _AcceptUserScreenState extends State<AcceptUserScreen> {
       setState(() {
         _swipePosition = 0.0;
         _secondsLeft = 30;
+        _callLaunched = false;
       });
     }
   }
@@ -97,12 +114,16 @@ class _AcceptUserScreenState extends State<AcceptUserScreen> {
   void _launchCallAsListener() {
     if (!mounted || widget.currentRequest == null) return;
 
-    Widget targetScreen;
     final partnerName = widget.currentRequest!.seekerMoniker;
+    final sessionId = widget.currentRequest!.id;
+    final myUid =
+        SessionController().firebaseUid ??
+        FirebaseAuth.instance.currentUser?.uid ??
+        '';
 
-    targetScreen = SessionChatScreen(
-      sessionId: SessionController().currentSessionId ?? '',
-      myUid: SessionController().firebaseUid ?? '',
+    final targetScreen = SessionChatScreen(
+      sessionId: sessionId,
+      myUid: myUid,
       partnerName: partnerName,
       isSeeker: false,
     );
@@ -797,7 +818,9 @@ class _AcceptUserScreenState extends State<AcceptUserScreen> {
                       ),
                       _buildSessionDetailChip(
                         Icons.currency_rupee_rounded,
-                        '₹150 standard',
+                        SessionController.betaMode
+                            ? 'Free beta'
+                            : '₹150 standard',
                       ),
                     ],
                   ),

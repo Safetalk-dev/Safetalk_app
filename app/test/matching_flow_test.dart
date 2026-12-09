@@ -4,7 +4,7 @@ import 'package:app/controllers/session_controller.dart';
 void main() {
   group('Matching Flow E2E (Seeker Side)', () {
     testWidgets(
-      'Seeker creates request -> backend matches -> listener accepts -> payment pending',
+      'Seeker creates request -> backend matches -> listener accepts (beta starts immediately)',
       (WidgetTester tester) async {
         // 1. Set up the environment
         // Since we can't easily inject FakeFirestore into the global SessionController without refactoring,
@@ -34,10 +34,14 @@ void main() {
         // We just call the listenerAcceptsRequest directly on the controller to simulate the callback.
         controller.listenerAcceptsRequest('Listener Bob');
 
-        expect(controller.phase, SessionPhase.paymentPending);
+        // Closed beta skips the payment buffer and goes straight to an active call.
+        final expectedAfterAccept = SessionController.betaMode
+            ? SessionPhase.callActive
+            : SessionPhase.paymentPending;
+        expect(controller.phase, expectedAfterAccept);
         expect(controller.listenerName, 'Listener Bob');
 
-        // Seeker pays
+        // Seeker pays (no-op in beta mode, but must not break the paid path)
         controller.paymentSucceeded();
 
         expect(controller.phase, SessionPhase.callActive);

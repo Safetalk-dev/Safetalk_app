@@ -41,12 +41,16 @@ class _UserLayoutState extends State<UserLayout> {
   // Centralized List of All Peer Listeners with their specialties & bio details
   List<Map<String, dynamic>> _allListeners = [];
 
+  // Preferred languages used both for matching and for the session request.
+  List<String> _preferredLanguages = const ['en'];
+
   // List of listeners marked as regulars
   final List<String> _regularListenerNames = [];
 
   @override
   void initState() {
     super.initState();
+    SessionController().initFromFirebaseUser();
     _loadUserDataAndListeners();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       PushNotificationService().initialize(context);
@@ -108,6 +112,7 @@ class _UserLayoutState extends State<UserLayout> {
 
       if (mounted) {
         setState(() {
+          _preferredLanguages = langs;
           _allListeners = listeners
               .map(
                 (l) => {
@@ -175,6 +180,7 @@ class _UserLayoutState extends State<UserLayout> {
 
   void _triggerRequestFlow(SessionType type) {
     SessionController().sessionType = type;
+    SessionController().seekerLanguages = _preferredLanguages;
     setState(() {
       _requestingListener = true;
       _showingNotifications = false;
@@ -192,11 +198,17 @@ class _UserLayoutState extends State<UserLayout> {
       _requestingListener = false;
     });
 
-    Widget targetScreen;
+    final sessionId = SessionController().currentSessionId;
+    if (sessionId == null) return;
 
-    targetScreen = SessionChatScreen(
-      sessionId: SessionController().currentSessionId ?? '',
-      myUid: SessionController().firebaseUid ?? '',
+    final myUid =
+        SessionController().firebaseUid ??
+        FirebaseAuth.instance.currentUser?.uid ??
+        '';
+
+    final targetScreen = SessionChatScreen(
+      sessionId: sessionId,
+      myUid: myUid,
       partnerName: listenerName,
       isSeeker: true,
     );

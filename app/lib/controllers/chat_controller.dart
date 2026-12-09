@@ -110,8 +110,17 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> wipeAndResetVault() async {
-    await VaultService().wipeAndResetVault();
+  /// Clear chat state on sign-out so a different account on the same device
+  /// cannot load the previous account's conversations.
+  Future<void> clearForSignOut() async {
+    _userPin = null;
+    userThreads.clear();
+    listenerThreads.clear();
+    await OfflineChatService().clearAllChats();
+    notifyListeners();
+  }
+
+  Future<void> wipeAndResetVault() async {    await VaultService().wipeAndResetVault();
     _userPin = null;
 
     // Clear all memory notes!

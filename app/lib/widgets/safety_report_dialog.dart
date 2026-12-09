@@ -78,8 +78,8 @@ class _SafetyReportDialogState extends State<SafetyReportDialog> {
         ? 'Report Peer Companion'
         : 'File Confidential Report';
     final descriptionText = widget.isReportingListener
-        ? 'Filing a report against ${widget.targetName} is completely confidential. It triggers an automatic review of recent chat transcripts and calls by our clinical support coordinators.'
-        : 'We take peer boundaries and safety seriously. Filing a report against ${widget.targetName} will encrypt the chat history and trigger an immediate review by our clinical oversight team.';
+        ? 'Filing a report against ${widget.targetName} is confidential. It is sent to the SafeTalk safety team, who will review it and follow up as needed.'
+        : 'We take peer boundaries and safety seriously. Filing a report against ${widget.targetName} is confidential and is sent to the SafeTalk safety team for review.';
 
     return Dialog(
       backgroundColor: SafeTalkTheme.cardBg,

@@ -38,6 +38,9 @@ class _ListenerLayoutState extends State<ListenerLayout>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Ensure the listener's Firebase identity is available for session actions
+    // (accept, launch call) even if the auth wrapper bootstrap has not finished.
+    SessionController().initFromFirebaseUser();
     _loadInitialOnlineStatus();
     _listenToIncomingRequests();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -64,9 +67,13 @@ class _ListenerLayoutState extends State<ListenerLayout>
         requests,
       ) {
         if (!mounted) return;
+        final hasActive = requests.any((r) => r.status == 'active');
         setState(() {
           _incomingRequests = requests;
           _hasIncomingRequest = requests.isNotEmpty;
+          // Jump to the request tab when a session goes live so the listener
+          // sees (and the call screen launches) without hunting for the badge.
+          if (hasActive) _currentIndex = 1;
         });
       });
     }

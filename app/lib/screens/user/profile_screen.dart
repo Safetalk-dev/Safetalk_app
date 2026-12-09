@@ -4,6 +4,7 @@ import '../../widgets/haptic_touchable.dart';
 import '../../services/push_notification_service.dart';
 import '../../services/biometric_service.dart';
 import '../../services/auth_service.dart';
+import '../../controllers/session_controller.dart';
 
 class UserProfileScreen extends StatefulWidget {
   final String username;
@@ -353,7 +354,9 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                     ),
                   ),
                   subtitle: Text(
-                    'Requires passcode or fingerprint to open',
+                    BiometricService().isSupported
+                        ? 'Requires passcode or fingerprint to open'
+                        : 'Coming soon — not active in this beta',
                     style: SafeTalkTheme.captionStyle(
                       color: SafeTalkTheme.textSecondary,
                     ),
@@ -365,7 +368,9 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                   ),
                   inactiveThumbColor: SafeTalkTheme.textMuted,
                   inactiveTrackColor: SafeTalkTheme.bgMidnight,
-                  onChanged: (val) async {
+                  onChanged: !BiometricService().isSupported
+                      ? null
+                      : (val) async {
                     if (val) {
                       // Request mock registration scan
                       final authenticated = await BiometricService()
@@ -434,7 +439,9 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                     borderRadius: SafeTalkTheme.pillRadius,
                   ),
                   child: Text(
-                    '₹499/SESSION',
+                    SessionController.betaMode
+                        ? 'FREE DURING BETA'
+                        : '₹150/SESSION',
                     style: SafeTalkTheme.captionStyle(
                       color: SafeTalkTheme.brandTerracotta,
                     ).copyWith(fontWeight: FontWeight.bold),

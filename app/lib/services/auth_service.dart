@@ -2,6 +2,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
+import 'package:app/controllers/chat_controller.dart';
+import 'package:app/controllers/session_controller.dart';
 
 /// AuthService is the single source of truth for all Firebase Authentication
 /// operations in SafeTalk.
@@ -177,7 +179,8 @@ class AuthService {
 
   // ── Sign Out ────────────────────────────────────────────────────────────────
 
-  /// Signs out from Firebase Auth and Google Sign-In.
+  /// Signs out from Firebase Auth and Google Sign-In, then clears all local
+  /// session and chat state so the next account on this device starts clean.
   Future<void> signOut() async {
     // Google Sign-In is not available on all platforms (e.g. Windows desktop),
     // so we catch the MissingPluginException gracefully.
@@ -187,6 +190,9 @@ class AuthService {
       // Platform doesn't support Google Sign-In — skip silently
     }
     await _authInstance.signOut();
+
+    SessionController().clearFirebaseUser();
+    await ChatController().clearForSignOut();
   }
 
   // ── Update Profile ──────────────────────────────────────────────────────────

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/safety_report_dialog.dart';
+import '../../services/session_service.dart';
 
 class ListenerDetailScreen extends StatefulWidget {
   final Map<String, dynamic> listener;
@@ -452,11 +454,28 @@ class _ListenerDetailScreenState extends State<ListenerDetailScreen> {
       context: context,
       targetName: widget.listener['name'],
       isReportingListener: true,
-      onSubmit: (reason, details) {
+      onSubmit: (reason, details) async {
+        final reporterId = FirebaseAuth.instance.currentUser?.uid;
+        if (reporterId != null) {
+          try {
+            await SessionService().submitSafetyReport(
+              reporterId: reporterId,
+              isReportingListener: true,
+              targetName: widget.listener['name'] ?? 'Companion',
+              targetUserId: widget.listener['uid'] as String?,
+              reason: reason,
+              details: details,
+            );
+          } catch (e) {
+            debugPrint('Failed to submit safety report: $e');
+          }
+        }
+
+        if (!context.mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Confidential report submitted. Thank you for helping keep SafeTalk secure.',
+              'Confidential report submitted. Our safety team will review it.',
               style: SafeTalkTheme.bodyStyle(
                 color: SafeTalkTheme.bgMidnight,
                 bold: true,

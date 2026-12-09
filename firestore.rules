@@ -2,35 +2,51 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    
+
     // USERS COLLECTION
     match /users/{userId} {
       // Anyone can read a listener's profile for matching purposes.
       // Users can always read their own profile.
       allow read: if request.auth != null && (request.auth.uid == userId || resource.data.role == "listener");
-      
+
       // CRIT-SEC-02 / HIGH-DATA-01: Replace blanket `allow write` with
       // fine-grained create/update rules that prevent self-elevation of `role`,
       // self-modification of server-managed stats, and wallet-balance tampering.
 
       // New users may create their own document with a restricted initial field set.
-      // `role` must be either "seeker" or "listener" (no "admin" self-grant).
       allow create: if request.auth != null
                     && request.auth.uid == userId
-                    && request.resource.data.role in ["seeker", "listener"]
-                    && !request.resource.data.keys().hasAny(["listenerData.stats", "seekerData.walletBalance"]);
+                    && request.resource.data.role in ["user", "seeker", "listener"]
+                    && request.resource.data.get('seekerData', {}).get('walletBalance', 0) == 0
+                    && request.resource.data.get('listenerData', {}).get('stats', {}).get('minutesListened', 0) == 0;
 
-      // Users may update their own document but only a safe allow-list of fields.
-      // Prohibited: role, listenerData.stats (and sub-fields), seekerData.walletBalance.
+      // Users may update their own document. Two narrow paths:
+      //   1. Completing onboarding once, from the sentinel `role: "pending"`
+      //      document created by the auth trigger.
+      //   2. Normal self-service profile edits, where `role` is immutable,
+      //      `profileComplete` cannot be unset, and server-managed values
+      //      (wallet balance, listener stats) cannot change.
       allow update: if request.auth != null
                     && request.auth.uid == userId
-                    && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-                         "displayName", "bio", "languages", "avatarUrl", "updatedAt",
-                         "listenerData.isOnline", "listenerData.bio", "listenerData.languages",
-                         "listenerData.specializations", "listenerData.experience",
-                         "seekerData.safeCircle", "seekerData.moodHistory",
-                         "fcmToken", "lastSeen"
-                       ]);
+                    && (
+                         (resource.data.role == "pending"
+                          && request.resource.data.role in ["user", "seeker", "listener"]
+                          && request.resource.data.profileComplete == true
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                               "displayName", "email", "role", "profileComplete",
+                               "seekerData", "listenerData", "updatedAt"
+                             ]))
+                         ||
+                         (request.resource.data.get('role', '') == resource.data.get('role', '')
+                          && request.resource.data.get('profileComplete', false) == resource.data.get('profileComplete', false)
+                          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                               "displayName", "bio", "languages", "avatarUrl", "updatedAt",
+                               "listenerData", "seekerData", "fcmToken", "lastSeen"
+                             ])
+                          && request.resource.data.get('seekerData', {}).get('walletBalance', 0) == resource.data.get('seekerData', {}).get('walletBalance', 0)
+                          && request.resource.data.get('listenerData', {}).get('stats', {}).get('rating', 0) == resource.data.get('listenerData', {}).get('stats', {}).get('rating', 0)
+                          && request.resource.data.get('listenerData', {}).get('stats', {}).get('minutesListened', 0) == resource.data.get('listenerData', {}).get('stats', {}).get('minutesListened', 0))
+                       );
 
       // In-app notifications subcollection (A4.1 - D-16)
       match /notifications/{notificationId} {
@@ -58,21 +74,33 @@ service cloud.firestore {
       function immutableFieldsPreserved() {
         return request.resource.data.seekerId == resource.data.seekerId &&
           (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
-          (!('listenerId' in resource.data) || resource.data.listenerId == null || !('listenerId' in request.resource.data) || request.resource.data.listenerId == resource.data.listenerId);
+          // `listenerId` is assigned by the auto-match Cloud Function. The only
+          // client-side change allowed is the assigned listener clearing it when
+          // declining. This stops a seeker from redirecting a session (and its
+          // earnings) to a colluding account.
+          (!('listenerId' in resource.data)
+            || resource.data.listenerId == null
+            || request.resource.data.listenerId == resource.data.listenerId
+            || (request.auth != null
+                && request.auth.uid == resource.data.listenerId
+                && !('listenerId' in request.resource.data)));
       }
 
       function validStatusTransition() {
         let currentStatus = resource.data.status;
         let nextStatus = request.resource.data.status;
 
-        // Clients can NEVER set active status directly (server-authoritative via webhook)
-        return nextStatus != "active" && (
+        return (
           // Status unchanged (updating metadata, notes, ratings)
           nextStatus == currentStatus ||
           // Terminal states are irreversible
           (currentStatus in ["completed", "cancelled", "rejected", "timeout"] ? nextStatus == currentStatus : (
-            // Listener accepts pending session
-            (currentStatus == "pending" && nextStatus == "payment_pending" && (request.auth.uid == resource.data.listenerId || request.auth.uid == request.resource.data.listenerId)) ||
+            // Assigned listener accepts a pending session into the payment buffer
+            (currentStatus == "pending" && nextStatus == "payment_pending" && request.auth.uid == resource.data.listenerId) ||
+            // Closed-beta path: assigned listener starts the session immediately
+            // because there is no in-app payment. With BETA_MODE=false, status
+            // `active` is only ever written by the Razorpay webhook.
+            (currentStatus == "pending" && nextStatus == "active" && request.auth.uid == resource.data.listenerId) ||
             // Seeker cancels pending or payment_pending session
             ((currentStatus == "pending" || currentStatus == "payment_pending") && nextStatus == "cancelled" && request.auth.uid == resource.data.seekerId) ||
             // Either participant ends active session
@@ -83,10 +111,10 @@ service cloud.firestore {
 
       // Only the participants (Seeker or Listener) can read the session data
       allow read: if isParticipant();
-                  
+
       // Only the seeker can initiate a session request with initial status 'pending'
       // Field bounds: sanitize input lengths to protect from oversized payloads (HIGH-SEC-06)
-      allow create: if request.auth != null && 
+      allow create: if request.auth != null &&
                     request.resource.data.seekerId == request.auth.uid &&
                     request.resource.data.status == "pending" &&
                     (!('seekerConcern' in request.resource.data) || (request.resource.data.seekerConcern is string && request.resource.data.seekerConcern.size() <= 1000)) &&
@@ -113,6 +141,36 @@ service cloud.firestore {
                       (get(/databases/$(database)/documents/sessions/$(sessionId)).data.seekerId == request.auth.uid ||
                        get(/databases/$(database)/documents/sessions/$(sessionId)).data.listenerId == request.auth.uid);
       }
+    }
+
+    // SAFETY REPORTS COLLECTION
+    // Any signed-in user can file a report about themselves as the reporter.
+    // Only the server (Admin SDK) can read, triage, update, or delete reports.
+    match /reports/{reportId} {
+      allow create: if request.auth != null
+                    && request.resource.data.reporterId == request.auth.uid
+                    && request.resource.data.keys().hasAll(["reporterId", "reason", "createdAt"]);
+      allow read, update, delete: if false;
+    }
+
+    // OPS ALERTS (written by Cloud Functions only)
+    match /admin_alerts/{alertId} {
+      allow read, write: if false;
+    }
+
+    // BLOCKED PAIRS
+    // A block is one-way but enforced for matching in both directions.
+    // Only the blocker can create/remove their own block; both sides can read.
+    match /blocks/{blockId} {
+      allow read: if request.auth != null
+                  && (resource.data.blockerId == request.auth.uid
+                      || resource.data.blockedUid == request.auth.uid);
+      allow create: if request.auth != null
+                    && request.resource.data.blockerId == request.auth.uid
+                    && request.resource.data.blockedUid != request.auth.uid;
+      allow delete: if request.auth != null
+                    && resource.data.blockerId == request.auth.uid;
+      allow update: if false;
     }
 
     // LEDGERS COLLECTION

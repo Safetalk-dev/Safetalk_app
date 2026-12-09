@@ -1,6 +1,6 @@
 const { onCall, HttpsError, onRequest } = require("firebase-functions/v2/https");
 const crypto = require("crypto");
-const { onDocumentWritten } = require("firebase-functions/v2/firestore");
+const { onDocumentWritten, onDocumentCreated } = require("firebase-functions/v2/firestore");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { defineSecret } = require("firebase-functions/params");
 const { logger } = require("firebase-functions");
@@ -66,7 +66,7 @@ const auth = require("firebase-functions/v1/auth");
 
 exports.onUserAuthCreated = auth.user().onCreate(async (user) => {
   const db = getFirestore();
-  
+
   const userData = {
     uid: user.uid,
     email: user.email || "",
@@ -78,9 +78,15 @@ exports.onUserAuthCreated = auth.user().onCreate(async (user) => {
   };
 
   try {
-    await db.collection("users").doc(user.uid).set(userData, { merge: true });
+    // create() (not set/merge): never clobber a profile the user has already
+    // completed. The trigger can race with onboarding on a fast first launch.
+    await db.collection("users").doc(user.uid).create(userData);
     logger.info(`Sentinel profile created for user: ${user.uid}`);
   } catch (error) {
+    if (error && error.code === 6) {
+      logger.info(`User profile already exists for ${user.uid}; leaving it untouched.`);
+      return;
+    }
     logger.error(`Error creating profile for user ${user.uid}:`, error);
   }
 });
@@ -111,22 +117,40 @@ exports.autoMatchSession = onDocumentWritten("sessions/{sessionId}", async (even
 
   const rejectedBy = data.rejectedBy || [];
   const seekerLanguages = data.languages || (data.seekerLanguage ? [data.seekerLanguage] : []);
-  
+
+  // Blocks are enforced in both directions: the seeker may have blocked a
+  // listener, or a listener may have blocked this seeker.
+  let blockedBySeeker = new Set();
+  let blockedByOthers = new Set();
+  try {
+    const [bySeekerSnap, againstSeekerSnap] = await Promise.all([
+      db.collection("blocks").where("blockerId", "==", data.seekerId).get(),
+      db.collection("blocks").where("blockedUid", "==", data.seekerId).get(),
+    ]);
+    blockedBySeeker = new Set(bySeekerSnap.docs.map((d) => d.data().blockedUid));
+    blockedByOthers = new Set(againstSeekerSnap.docs.map((d) => d.data().blockerId));
+  } catch (err) {
+    logger.warn("Could not load blocks; continuing without block filtering:", err);
+  }
+
   const languageMatchedListeners = [];
   const fallbackListeners = [];
 
   listenersSnapshot.forEach(doc => {
-    if (!rejectedBy.includes(doc.id)) {
-      fallbackListeners.push(doc.id);
-      const lData = doc.data().listenerData || {};
-      const spoken = lData.languagesSpoken || [];
-      if (seekerLanguages.length > 0) {
-        if (seekerLanguages.some(code => spoken.includes(code))) {
-          languageMatchedListeners.push(doc.id);
-        }
-      } else {
+    if (rejectedBy.includes(doc.id) ||
+        blockedBySeeker.has(doc.id) ||
+        blockedByOthers.has(doc.id)) {
+      return;
+    }
+    fallbackListeners.push(doc.id);
+    const lData = doc.data().listenerData || {};
+    const spoken = lData.languagesSpoken || [];
+    if (seekerLanguages.length > 0) {
+      if (seekerLanguages.some(code => spoken.includes(code))) {
         languageMatchedListeners.push(doc.id);
       }
+    } else {
+      languageMatchedListeners.push(doc.id);
     }
   });
 
@@ -267,31 +291,48 @@ exports.generateAgoraToken = onCall({ secrets: [agoraAppId, agoraAppCertificate]
     throw new HttpsError("invalid-argument", "channelName is required.");
   }
 
+  // The channel name is the session ID. Only the two participants may mint a
+  // token for it, otherwise any signed-in user could join someone else's call.
+  const sessionSnap = await getFirestore()
+    .collection("sessions")
+    .doc(channelName)
+    .get();
+  if (!sessionSnap.exists) {
+    throw new HttpsError("not-found", "Session not found.");
+  }
+  const sessionData = sessionSnap.data();
+  if (
+    sessionData.seekerId !== request.auth.uid &&
+    sessionData.listenerId !== request.auth.uid
+  ) {
+    throw new HttpsError(
+      "permission-denied",
+      "You are not a participant in this session."
+    );
+  }
+
   const appId = agoraAppId.value();
   const appCert = agoraAppCertificate.value();
 
-  let token = "";
-  try {
-    if (appId && appCert && appId.length >= 10 && appCert.length >= 10) {
-      const expirationTimeInSeconds = 3600; // 1 hour token
-      token = RtcTokenBuilder.buildTokenWithUid(
-        appId,
-        appCert,
-        channelName,
-        uid,
-        RtcRole.PUBLISHER,
-        expirationTimeInSeconds,
-        expirationTimeInSeconds
-      );
-    }
-  } catch (err) {
-    logger.warn("Agora real token generation failed, falling back to mock token:", err);
+  if (!appId || !appCert || appId.length < 10 || appCert.length < 10) {
+    // Fail closed. Issuing a mock token only produces a silent, broken call.
+    throw new HttpsError(
+      "failed-precondition",
+      "Voice calling is not configured. Set the AGORA_APP_ID and AGORA_APP_CERTIFICATE secrets."
+    );
   }
 
-  if (!token) {
-    token = `mock_agora_token_for_${channelName}_signed_by_${appId}`;
-  }
-  
+  const expirationTimeInSeconds = 3600; // 1 hour token
+  const token = RtcTokenBuilder.buildTokenWithUid(
+    appId,
+    appCert,
+    channelName,
+    uid,
+    RtcRole.PUBLISHER,
+    expirationTimeInSeconds,
+    expirationTimeInSeconds
+  );
+
   return {
     token: token,
     appId: appId,
@@ -309,6 +350,16 @@ exports.processPayout = onCall({ secrets: [razorpayKeyId, razorpayKeySecret] }, 
   const { listenerUid } = request.data || {};
   if (!listenerUid) {
     throw new HttpsError("invalid-argument", "listenerUid is required.");
+  }
+
+  // Payouts are not enabled in the closed beta. The code below only simulates
+  // a RazorpayX transfer, so it must never report money as "processed".
+  const PAYOUTS_ENABLED = false;
+  if (!PAYOUTS_ENABLED) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Bank payouts are not enabled in this release. Your pending earnings are safe and will be payable once payouts go live."
+    );
   }
 
   // A2.1 (D-11): Only the authenticated listener themselves or an admin can trigger payout
@@ -393,7 +444,9 @@ exports.onSessionCompleted = onDocumentWritten("sessions/{sessionId}", async (ev
 
   // 1. Session Completed: credit earnings and notify participants
   if (before.status !== "completed" && after.status === "completed") {
-    const listenerUid = after.targetListenerUid || after.listenerUid || after.listenerId;
+    // Use only the server-assigned `listenerId`. Falling back to client-writable
+    // fields (targetListenerUid/listenerUid) let a seeker redirect the payout.
+    const listenerUid = after.listenerId;
     if (listenerUid) {
       const startedAt = toJsDate(after.startedAt) || toJsDate(after.createdAt) || toJsDate(after.requestedAt);
       const endedAt = toJsDate(after.completedAt) || toJsDate(after.updatedAt) || new Date();
@@ -462,7 +515,9 @@ exports.onSessionCompleted = onDocumentWritten("sessions/{sessionId}", async (ev
 
   // 3. Payment captured / Session active
   if (before.status !== "active" && after.status === "active") {
-    const listenerUid = after.targetListenerUid || after.listenerUid || after.listenerId;
+    // Use only the server-assigned `listenerId`. Falling back to client-writable
+    // fields (targetListenerUid/listenerUid) let a seeker redirect the payout.
+    const listenerUid = after.listenerId;
     if (listenerUid) {
       await sendInAppNotification(db, listenerUid, {
         title: "Session Started",
@@ -507,40 +562,138 @@ exports.razorpayWebhook = onRequest({ secrets: [razorpayKeySecret] }, async (req
   const event = req.body.event;
   logger.info(`Received webhook event: ${event}`);
 
-  if (event === "payment.authorized" || event === "payment.captured") {
-    const payment = req.body.payload.payment.entity;
-    const sessionId = payment.notes ? payment.notes.sessionId : null;
+  // Only a captured payment may unlock a session. An authorization can still
+  // fail or be reversed.
+  if (event === "payment.authorized") {
+    const authorized = req.body.payload && req.body.payload.payment
+      ? req.body.payload.payment.entity
+      : null;
+    logger.info(`Ignoring payment.authorized (not captured): ${authorized ? authorized.id : "unknown"}`);
+    res.status(200).send("Ignored: payment not captured.");
+    return;
+  }
 
-    if (!sessionId) {
-      logger.warn(`No sessionId found in notes for payment: ${payment.id}`);
-      res.status(200).send("No sessionId in notes, ignored.");
-      return;
-    }
+  if (event !== "payment.captured") {
+    res.status(200).send("Event ignored.");
+    return;
+  }
 
-    const db = getFirestore();
-    const sessionRef = db.collection("sessions").doc(sessionId);
-    const doc = await sessionRef.get();
+  const payment = req.body.payload.payment.entity;
+  const sessionId = payment.notes ? payment.notes.sessionId : null;
 
-    if (!doc.exists) {
-      logger.error(`Session ${sessionId} not found.`);
-      res.status(404).send("Session not found.");
-      return;
-    }
+  if (!sessionId) {
+    logger.warn(`No sessionId found in notes for payment: ${payment.id}`);
+    res.status(200).send("No sessionId in notes, ignored.");
+    return;
+  }
 
-    const data = doc.data();
-    if (data.status === "payment_pending" || data.status === "pending") {
-      await sessionRef.update({
-        status: "active",
-        paymentId: payment.id,
-        startedAt: FieldValue.serverTimestamp(),
-        updatedAt: FieldValue.serverTimestamp()
-      });
-      logger.info(`Session ${sessionId} marked active via Razorpay webhook.`);
-    } else {
-      logger.info(`Session ${sessionId} already in status ${data.status}, webhook ignored.`);
-    }
+  // Server-side price check. The app charges ₹150 (15000 paise) in INR.
+  const expectedAmount = 15000;
+  const expectedCurrency = "INR";
+  if (
+    Number(payment.amount) !== expectedAmount ||
+    String(payment.currency).toUpperCase() !== expectedCurrency
+  ) {
+    logger.error(
+      `Payment ${payment.id} rejected: amount/currency ${payment.amount} ${payment.currency} does not match ${expectedAmount} ${expectedCurrency}.`
+    );
+    res.status(400).send("Amount or currency mismatch.");
+    return;
+  }
+
+  const db = getFirestore();
+  const sessionRef = db.collection("sessions").doc(sessionId);
+  const doc = await sessionRef.get();
+
+  if (!doc.exists) {
+    logger.error(`Session ${sessionId} not found.`);
+    res.status(404).send("Session not found.");
+    return;
+  }
+
+  const data = doc.data();
+
+  // Idempotency: Razorpay retries webhooks. A repeat must not re-activate or
+  // extend anything.
+  if (data.paymentId === payment.id) {
+    logger.info(`Payment ${payment.id} already applied to session ${sessionId}.`);
+    res.status(200).send("Already processed.");
+    return;
+  }
+
+  if (data.status === "payment_pending" || data.status === "pending") {
+    await sessionRef.update({
+      status: "active",
+      paymentId: payment.id,
+      paymentAmount: expectedAmount,
+      paymentCurrency: expectedCurrency,
+      startedAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp()
+    });
+    logger.info(`Session ${sessionId} marked active via Razorpay webhook.`);
+  } else {
+    logger.info(`Session ${sessionId} already in status ${data.status}, webhook ignored.`);
   }
 
   res.status(200).send("OK");
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// SAFETY REPORTS
+// ═══════════════════════════════════════════════════════════════════════════════
+
+// Reports were previously client-only snackbars. This makes them durable:
+// every report is logged for alerting and copied to an ops triage queue.
+exports.onSafetyReportCreated = onDocumentCreated("reports/{reportId}", async (event) => {
+  const report = event.data ? event.data.data() : null;
+  if (!report) return;
+
+  const db = getFirestore();
+  const { reportId } = event.params;
+  const isCritical = report.reason === "Crisis / High self-harm risk";
+
+  // Structured log line so a Cloud Logging alert can page an on-call operator.
+  logger.error(
+    `SAFETY_REPORT ${reportId} severity=${isCritical ? "critical" : "normal"} ` +
+    `reason="${report.reason}" reporter=${report.reporterId} ` +
+    `target=${report.targetUserId || report.targetName} session=${report.sessionId || "n/a"}`
+  );
+
+  await db.collection("admin_alerts").doc(reportId).set({
+    type: "safety_report",
+    reportId: reportId,
+    status: "open",
+    severity: isCritical ? "critical" : "normal",
+    reporterId: report.reporterId || "",
+    targetUserId: report.targetUserId || "",
+    targetName: report.targetName || "",
+    sessionId: report.sessionId || "",
+    reason: report.reason || "",
+    details: report.details || "",
+    createdAt: FieldValue.serverTimestamp(),
+  }, { merge: true });
+
+  // Best-effort push to ops devices (users with role "admin").
+  try {
+    const admins = await db.collection("users").where("role", "==", "admin").get();
+    const tokens = [];
+    admins.forEach((doc) => {
+      const token = doc.data().fcmToken;
+      if (token) tokens.push(token);
+    });
+
+    if (tokens.length > 0) {
+      await getMessaging().sendEachForMulticast({
+        tokens: tokens,
+        notification: {
+          title: isCritical ? "CRITICAL safety report" : "New safety report",
+          body: `${report.targetName || report.targetUserId || "A user"}: ${report.reason}`,
+        },
+        data: { reportId: reportId, type: "safety_report" },
+      });
+    }
+  } catch (err) {
+    logger.warn("Failed to notify admins about safety report:", err);
+  }
 });
 
