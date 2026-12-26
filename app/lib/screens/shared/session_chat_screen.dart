@@ -11,8 +11,6 @@ import '../../services/listener_settings_service.dart';
 import '../../services/session_service.dart';
 import '../../services/chat_crypto_service.dart';
 import '../../models/session_model.dart';
-import 'package:cloud_functions/cloud_functions.dart';
-import 'voice_call_screen.dart';
 
 class SessionChatScreen extends StatefulWidget {
   final String sessionId;
@@ -43,6 +41,9 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
   final SessionService _sessionService = SessionService();
   String? _sessionKey;
   StreamSubscription<SessionModel?>? _sessionModelSub;
+  bool _endingSession = false;
+  bool _endedRemotely = false;
+  bool _allowPop = false;
 
   // Counselor Notes & Dialog Controls
   final TextEditingController _notesController = TextEditingController();
@@ -67,15 +68,25 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
     _sessionModelSub = _sessionService.streamSession(widget.sessionId).listen((
       session,
     ) {
-      if (session != null && mounted) {
-        setState(() {
-          if (session.sessionKey != null) {
-            _sessionKey = session.sessionKey;
-          }
-        });
-        if (session.status == 'active' && _sessionTimer == null) {
-          _startSessionTimer();
+      if (!mounted) return;
+      if (session == null) {
+        _handleRemoteSessionEnd('completed');
+        return;
+      }
+      setState(() {
+        if (session.sessionKey != null) {
+          _sessionKey = session.sessionKey;
         }
+      });
+      // Sync termination from the other participant (or the server timeout):
+      // neither side should be left staring at an active chat with a ticking
+      // timer after the session has ended.
+      if (session.status == 'completed' ||
+          session.status == 'cancelled' ||
+          session.status == 'timeout') {
+        _handleRemoteSessionEnd(session.status);
+      } else if (session.status == 'active' && _sessionTimer == null) {
+        _startSessionTimer();
       }
     });
 
@@ -196,7 +207,82 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
     }
   }
 
+  /// Ends the shared session in Firestore exactly once. The other participant's
+  /// session stream sees `completed` and closes their screen in response.
+  Future<void> _endSessionOnFirestore() async {
+    if (_endingSession || _endedRemotely) return;
+    if (widget.sessionId.isEmpty || widget.sessionId.startsWith('mock_')) {
+      return;
+    }
+    _endingSession = true;
+    _allowPop = true;
+    try {
+      await _sessionService.endSession(widget.sessionId);
+    } catch (e) {
+      debugPrint('Failed to persist session completion: $e');
+    }
+  }
+
+  void _handleRemoteSessionEnd(String status) {
+    if (_endingSession || _endedRemotely || !mounted) return;
+    _endedRemotely = true;
+    _allowPop = true;
+    _sessionTimer?.cancel();
+    if (mounted) setState(() {});
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: SafeTalkTheme.bgMidnight,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(
+            color: SafeTalkTheme.brandTerracotta.withValues(alpha: 0.3),
+          ),
+        ),
+        title: Text(
+          'Session Ended',
+          style: SafeTalkTheme.headingStyle(
+            color: SafeTalkTheme.textPrimary,
+          ),
+        ),
+        content: Text(
+          status == 'cancelled'
+              ? 'This session was cancelled.'
+              : 'The support session has concluded. Take a deep breath.',
+          style: SafeTalkTheme.bodyStyle(
+            color: SafeTalkTheme.textSecondary,
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              if (mounted) Navigator.of(context).pop();
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: SafeTalkTheme.brandSage,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            child: Text(
+              'Close',
+              style: SafeTalkTheme.bodyStyle(
+                color: SafeTalkTheme.bgMidnight,
+                bold: true,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _concludeSession() {
+    if (_endingSession || _endedRemotely) return;
+    _endSessionOnFirestore();
     _sessionTimer?.cancel();
     widget.onSessionEnd?.call();
     if (!mounted) return;
@@ -561,7 +647,7 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
     final brandColorLight = SafeTalkTheme.getListenerColorLight(isTherapist);
 
     return PopScope(
-      canPop: false,
+      canPop: _allowPop,
       onPopInvokedWithResult: (didPop, result) {
         if (didPop) return;
         _promptEndSession();
@@ -598,10 +684,13 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
                   bottom: false,
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 12,
+                      horizontal: 12,
+                      vertical: 10,
                     ),
-                    margin: const EdgeInsets.all(16),
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
                     decoration: SafeTalkTheme.glassCardDecoration.copyWith(
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
@@ -670,133 +759,16 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
                             ),
                           ),
 
-                          // Action Buttons for Listener
-                          Container(
-                            decoration: BoxDecoration(
-                              color: brandColor.withValues(alpha: 0.1),
-                              shape: BoxShape.circle,
-                            ),
-                            child: IconButton(
-                              icon: Icon(
-                                Icons.note_alt_outlined,
-                                color: brandColorLight,
-                                size: 18,
-                              ),
-                              tooltip: 'Secure Session Notes',
-                              onPressed: () {
-                                if (ChatController().isVaultEnabled) {
-                                  ChatController().lockVault();
-                                }
-                                setState(() {
-                                  _showingNotesDrawer = true;
-                                });
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Container(
-                            decoration: BoxDecoration(
-                              color: SafeTalkTheme.brandGold.withValues(
-                                alpha: 0.15,
-                              ),
-                              shape: BoxShape.circle,
-                            ),
-                            child: IconButton(
-                              icon: const Icon(
-                                Icons.support_agent_rounded,
-                                color: SafeTalkTheme.brandGold,
-                                size: 18,
-                              ),
-                              tooltip:
-                                  'Recommend Seeker to Clinical Supervisor',
-                              onPressed: () => _showSupervisionDialog(
-                                context,
-                                widget.partnerName,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Theme(
-                            data: Theme.of(
-                              context,
-                            ).copyWith(cardColor: SafeTalkTheme.cardBg),
-                            child: PopupMenuButton<String>(
-                              icon: const Icon(
-                                Icons.more_vert_rounded,
-                                color: SafeTalkTheme.textSecondary,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: SafeTalkTheme.standardRadius,
-                                side: const BorderSide(
-                                  color: SafeTalkTheme.borderSage,
-                                  width: 1,
-                                ),
-                              ),
-                              elevation: 4,
-                              onSelected: (value) {
-                                if (value == 'supervision') {
-                                  _showSupervisionDialog(
-                                    context,
-                                    widget.partnerName,
-                                  );
-                                } else if (value == 'report') {
-                                  _showReportSeekerDialog(
-                                    context,
-                                    widget.partnerName,
-                                  );
-                                }
-                              },
-                              itemBuilder: (context) => [
-                                PopupMenuItem(
-                                  value: 'supervision',
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.support_agent_rounded,
-                                        color: brandColorLight,
-                                        size: 20,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Text(
-                                        'Supervisor Oversight',
-                                        style: SafeTalkTheme.bodyStyle(
-                                          color: SafeTalkTheme.textPrimary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const PopupMenuDivider(height: 1),
-                                PopupMenuItem(
-                                  value: 'report',
-                                  child: Row(
-                                    children: [
-                                      const Icon(
-                                        Icons.flag_outlined,
-                                        color: SafeTalkTheme.brandGold,
-                                        size: 20,
-                                      ),
-                                      const SizedBox(width: 12),
-                                      Text(
-                                        'Report Seeker',
-                                        style: SafeTalkTheme.bodyStyle(
-                                          color: SafeTalkTheme.brandGold,
-                                          bold: true,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
+                          // Secondary listener actions live in one overflow menu
+                          // so the timer and End Session button always fit on mobile.
                           const SizedBox(width: 4),
                         ] else ...[
                           // Status and Timer Indicators for Seeker
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
                               Row(
                                 children: [
                                   Container(
@@ -837,29 +809,9 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
                                   ),
                                 ],
                               ),
-                            ],
-                          ),
-                          const SizedBox(width: 12),
-                          Container(
-                            decoration: BoxDecoration(
-                              color: brandColor.withValues(alpha: 0.1),
-                              shape: BoxShape.circle,
-                            ),
-                            child: IconButton(
-                              icon: Icon(
-                                Icons.history_edu_outlined,
-                                color: brandColorLight,
-                                size: 18,
-                              ),
-                              tooltip: 'Secure Session Journal',
-                              onPressed: () {
-                                setState(() {
-                                  _showingNotesDrawer = true;
-                                });
-                              },
+                              ],
                             ),
                           ),
-                          const Spacer(),
                         ],
 
                         // Active Timer Badge
@@ -901,80 +853,140 @@ class _SessionChatScreenState extends State<SessionChatScreen> {
                           ),
                         ),
                         const SizedBox(width: 8),
-                        // Call Button
-                        HapticTouchable(
-                          onTap: () async {
-                            try {
-                              final callable = FirebaseFunctions.instance
-                                  .httpsCallable('generateAgoraToken');
-                              final result = await callable.call({
-                                'channelName': widget.sessionId,
-                              });
-                              final data = result.data as Map<String, dynamic>;
 
-                              if (!mounted) return;
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) => VoiceCallScreen(
-                                    channelName: data['channelName'],
-                                    token: data['token'],
-                                    appId: data['appId'],
-                                  ),
-                                ),
-                              );
-                            } catch (e) {
-                              if (!mounted) return;
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Failed to connect call: $e'),
-                                ),
-                              );
-                            }
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: SafeTalkTheme.brandGold.withValues(
-                                alpha: 0.1,
-                              ),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: SafeTalkTheme.brandGold.withValues(
-                                  alpha: 0.3,
-                                ),
-                              ),
-                            ),
-                            child: const Icon(
-                              Icons.phone_rounded,
-                              color: SafeTalkTheme.brandGold,
-                              size: 16,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-
-                        // Exit Button
+                        // End Session button — always visible on mobile.
                         HapticTouchable(
                           onTap: _promptEndSession,
                           child: Container(
-                            padding: const EdgeInsets.all(8),
+                            width: 44,
+                            height: 44,
                             decoration: BoxDecoration(
                               color: SafeTalkTheme.brandTerracotta.withValues(
-                                alpha: 0.1,
+                                alpha: 0.12,
                               ),
                               shape: BoxShape.circle,
                               border: Border.all(
                                 color: SafeTalkTheme.brandTerracotta.withValues(
-                                  alpha: 0.3,
+                                  alpha: 0.35,
                                 ),
                               ),
                             ),
                             child: const Icon(
                               Icons.call_end_rounded,
                               color: SafeTalkTheme.brandTerracotta,
-                              size: 16,
+                              size: 20,
                             ),
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        Theme(
+                          data: Theme.of(
+                            context,
+                          ).copyWith(cardColor: SafeTalkTheme.cardBg),
+                          child: PopupMenuButton<String>(
+                            padding: EdgeInsets.zero,
+                            icon: const Icon(
+                              Icons.more_vert_rounded,
+                              color: SafeTalkTheme.textSecondary,
+                              size: 22,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: SafeTalkTheme.standardRadius,
+                              side: const BorderSide(
+                                color: SafeTalkTheme.borderSage,
+                                width: 1,
+                              ),
+                            ),
+                            elevation: 4,
+                            onSelected: (value) {
+                              if (value == 'journal') {
+                                if (!widget.isSeeker &&
+                                    ChatController().isVaultEnabled) {
+                                  ChatController().lockVault();
+                                }
+                                setState(() {
+                                  _showingNotesDrawer = true;
+                                });
+                              } else if (value == 'supervision') {
+                                _showSupervisionDialog(
+                                  context,
+                                  widget.partnerName,
+                                );
+                              } else if (value == 'report') {
+                                _showReportSeekerDialog(
+                                  context,
+                                  widget.partnerName,
+                                );
+                              }
+                            },
+                            itemBuilder: (context) => [
+                              PopupMenuItem(
+                                value: 'journal',
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      widget.isSeeker
+                                          ? Icons.history_edu_outlined
+                                          : Icons.note_alt_outlined,
+                                      color: brandColorLight,
+                                      size: 20,
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Text(
+                                      widget.isSeeker
+                                          ? 'Secure Session Journal'
+                                          : 'Secure Session Notes',
+                                      style: SafeTalkTheme.bodyStyle(
+                                        color: SafeTalkTheme.textPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              if (!widget.isSeeker) ...[
+                                const PopupMenuDivider(height: 1),
+                                PopupMenuItem(
+                                  value: 'supervision',
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        Icons.support_agent_rounded,
+                                        color: brandColorLight,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Text(
+                                        'Supervisor Oversight',
+                                        style: SafeTalkTheme.bodyStyle(
+                                          color: SafeTalkTheme.textPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const PopupMenuDivider(height: 1),
+                                PopupMenuItem(
+                                  value: 'report',
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.flag_outlined,
+                                        color: SafeTalkTheme.brandGold,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Text(
+                                        'Report Seeker',
+                                        style: SafeTalkTheme.bodyStyle(
+                                          color: SafeTalkTheme.brandGold,
+                                          bold: true,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                       ],

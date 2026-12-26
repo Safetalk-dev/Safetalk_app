@@ -6,6 +6,7 @@ import 'regulars_screen.dart';
 import 'profile_screen.dart';
 import 'notification_screen.dart';
 import '../shared/session_chat_screen.dart';
+import '../shared/voice_call_screen.dart';
 import '../shared/history_screen.dart';
 import '../../controllers/session_controller.dart';
 import '../../controllers/chat_controller.dart';
@@ -14,6 +15,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../services/user_service.dart';
 import '../../services/matcher_service.dart';
+import '../../services/session_service.dart';
+import '../../models/session_model.dart';
 import '../../services/push_notification_service.dart';
 import '../../services/mood_service.dart';
 
@@ -206,13 +209,47 @@ class _UserLayoutState extends State<UserLayout> {
         FirebaseAuth.instance.currentUser?.uid ??
         '';
 
-    final targetScreen = SessionChatScreen(
+    _openActiveSession(
       sessionId: sessionId,
       myUid: myUid,
       partnerName: listenerName,
-      isSeeker: true,
     );
+  }
 
+  /// Routes to the UI that matches the session type chosen at request time:
+  /// `voiceCall` opens the Agora voice screen, `messages` opens chat.
+  Future<void> _openActiveSession({
+    required String sessionId,
+    required String myUid,
+    required String partnerName,
+  }) async {
+    Widget targetScreen;
+    try {
+      final session = await SessionService().getSession(sessionId);
+      final sessionType = SessionModel.normalizeSessionType(
+        session?.sessionType,
+      );
+      targetScreen = sessionType == 'voiceCall'
+          ? await createVoiceCallScreen(
+              sessionId: sessionId,
+              myUid: myUid,
+              partnerName: partnerName,
+            )
+          : SessionChatScreen(
+              sessionId: sessionId,
+              myUid: myUid,
+              partnerName: partnerName,
+              isSeeker: true,
+            );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to open session: $e')),
+      );
+      return;
+    }
+
+    if (!mounted) return;
     Navigator.push(
       context,
       MaterialPageRoute(builder: (context) => targetScreen),

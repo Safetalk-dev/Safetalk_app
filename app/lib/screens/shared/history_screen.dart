@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../../theme/tokens.dart';
 import '../../controllers/session_controller.dart';
 import '../../controllers/chat_controller.dart';
+import '../../services/chat_crypto_service.dart';
 import '../../widgets/haptic_touchable.dart';
 import '../../widgets/pin_sheet.dart';
 
@@ -116,12 +117,19 @@ class _HistoryScreenState extends State<HistoryScreen> {
         });
   }
 
-  void _showSessionDetail(Map<String, dynamic> session) async {
+  Future<void> _showSessionDetail(Map<String, dynamic> session) async {
     final docId = session['docId'] as String? ?? '';
     if (session['type'] == 'Secure Chat Support') {
-      // If messages not loaded yet, fetch from subcollection
+      // Firestore stores AES-256-GCM ciphertext in `text`, encrypted with the
+      // per-session key on `sessions/{docId}`. Decrypt before rendering so the
+      // archived transcript shows readable messages, never raw JSON blobs.
       if (session['messages'] == null && docId.isNotEmpty) {
         try {
+          final sessionDoc = await FirebaseFirestore.instance
+              .collection('sessions')
+              .doc(docId)
+              .get();
+          final sessionKey = sessionDoc.data()?['sessionKey'] as String? ?? '';
           final msgsSnapshot = await FirebaseFirestore.instance
               .collection('sessions')
               .doc(docId)
@@ -129,24 +137,34 @@ class _HistoryScreenState extends State<HistoryScreen> {
               .orderBy('timestamp', descending: false)
               .get();
 
-          session['messages'] = msgsSnapshot.docs.map((d) {
+          final decrypted = <Map<String, String>>[];
+          for (final d in msgsSnapshot.docs) {
             final m = d.data();
-            return {
-              'sender': m['senderId'] == FirebaseAuth.instance.currentUser?.uid
-                  ? 'me'
-                  : 'them',
-              'text': m['ciphertext'] ?? m['text'] ?? '',
+            final payload = (m['text'] ?? m['ciphertext'] ?? '').toString();
+            final plaintext = sessionKey.isEmpty
+                ? '[Unable to decrypt]'
+                : await ChatCryptoService().decryptMessage(
+                    payload,
+                    sessionKey,
+                    failureFallback: '[Unable to decrypt]',
+                  );
+            decrypted.add({
+              'senderId': (m['senderId'] ?? '').toString(),
+              'text': plaintext,
               'time': m['timestamp'] is Timestamp
                   ? _formatDate((m['timestamp'] as Timestamp).toDate())
                   : '',
-            };
-          }).toList();
-        } catch (_) {
+            });
+          }
+          session['messages'] = decrypted;
+        } catch (e) {
+          debugPrint('Failed to load session transcript: $e');
           session['messages'] = [];
         }
       }
 
-      // Synchronize with ChatController in real-time
+      // Only synchronize private journal notes from local offline threads.
+      // Never replace real Firestore messages with local demo threads.
       final nameToFind =
           session['name'] ?? (widget.isSeeker ? 'Listener' : 'Seeker');
       final threads = widget.isSeeker
@@ -157,7 +175,6 @@ class _HistoryScreenState extends State<HistoryScreen> {
         orElse: () => <String, dynamic>{},
       );
       if (matchingThread.isNotEmpty) {
-        session['messages'] = matchingThread['messages'];
         session['notes'] = matchingThread['notes'];
       }
 
@@ -950,10 +967,18 @@ class ChatHistoryTranscriptScreen extends StatelessWidget {
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final msg = messages[index];
-                      // Determine if message is from the logged-in viewer
-                      final isMe = isSeeker
-                          ? msg['sender'] == 'user'
-                          : msg['sender'] == 'listener';
+                      // Determine if message is from the logged-in viewer. Real
+                      // Firestore messages carry senderId; legacy local threads
+                      // use the 'user'/'listener' convention.
+                      final myUid = FirebaseAuth.instance.currentUser?.uid;
+                      final senderId = msg['senderId'];
+                      final isMe = senderId != null &&
+                              senderId.isNotEmpty &&
+                              myUid != null
+                          ? senderId == myUid
+                          : (isSeeker
+                              ? msg['sender'] == 'user'
+                              : msg['sender'] == 'listener');
 
                       final radius = isMe
                           ? const BorderRadius.only(
@@ -983,7 +1008,7 @@ class ChatHistoryTranscriptScreen extends StatelessWidget {
                                   alpha: 0.2,
                                 ),
                                 child: Text(
-                                  displayName[0],
+                                  displayName.isNotEmpty ? displayName[0] : '?',
                                   style: SafeTalkTheme.captionStyle(
                                     color: brandColor,
                                   ).copyWith(fontSize: 9),
