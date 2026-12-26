@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import '../../theme/tokens.dart';
 import '../../widgets/pin_sheet.dart';
 import '../../widgets/haptic_touchable.dart';
@@ -40,7 +42,25 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
       : "Certified Empathetic Peer Specialist";
 
   double _pendingPayout = 0.0;
+  double _settledEarned = 0.0;
   bool _isPayoutRequesting = false;
+
+  // Live metrics derived from the listener's sessions and ledger audit trail.
+  int _completedSessions = 0;
+  int _creditedSessions = 0;
+  int _minutesListened = 0;
+  int _seekersHelped = 0;
+  String _averageRating = '—';
+  List<Map<String, dynamic>> _recentEarnings = [];
+  Map<String, String> _sessionMonikers = {};
+  List<Map<String, dynamic>> _listenerSessions = [];
+  List<Map<String, dynamic>> _transactions = [];
+
+  StreamSubscription<Map<String, dynamic>?>? _ledgerSub;
+  StreamSubscription<List<Map<String, dynamic>>>? _transactionsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _sessionsSub;
+
+  double get _totalEarned => _settledEarned + _pendingPayout;
 
   // Therapist verification states
   bool _isVerifying = false;
@@ -51,6 +71,38 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
   void initState() {
     super.initState();
     _loadListenerData();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _ledgerSub = LedgerService().streamLedger(uid).listen((ledger) {
+        if (!mounted) return;
+        setState(() {
+          _pendingPayout = ledger?['pendingPayout'] ?? 0.0;
+          _settledEarned = ledger?['totalEarned'] ?? 0.0;
+        });
+      });
+      _transactionsSub = LedgerService().streamTransactions(uid).listen((
+        transactions,
+      ) {
+        if (!mounted) return;
+        setState(() {
+          _transactions = transactions;
+          _recomputeMetrics();
+        });
+      });
+      _sessionsSub = FirebaseFirestore.instance
+          .collection('sessions')
+          .where('listenerId', isEqualTo: uid)
+          .snapshots()
+          .listen((snapshot) {
+            if (!mounted) return;
+            setState(() {
+              _listenerSessions = snapshot.docs
+                  .map((doc) => {...doc.data(), 'sessionId': doc.id})
+                  .toList();
+              _recomputeMetrics();
+            });
+          });
+    }
     ChatController().addListener(_onChatControllerChanged);
     SessionController().addListener(_onSessionControllerChanged);
     _panicCallToggle = ListenerSettingsService().panicCallEnabled;
@@ -75,8 +127,50 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
     }
   }
 
+  /// Recomputes all performance and earnings figures from real Firestore data.
+  /// No placeholder numbers are shown; empty accounts render zero / '—'.
+  void _recomputeMetrics() {
+    final credits = _transactions
+        .where((tx) => tx['type'] == 'credit')
+        .toList();
+    final completed = _listenerSessions
+        .where((session) => session['status'] == 'completed')
+        .toList();
+
+    _creditedSessions = credits.length;
+    _minutesListened = credits.fold<int>(
+      0,
+      (total, tx) => total + ((tx['durationMinutes'] as num?)?.toInt() ?? 0),
+    );
+    _completedSessions = completed.length;
+    _seekersHelped = completed
+        .map((session) => session['seekerId'])
+        .whereType<String>()
+        .toSet()
+        .length;
+
+    final ratings = completed
+        .map((session) => session['rating'])
+        .whereType<num>()
+        .toList();
+    _averageRating = ratings.isEmpty
+        ? '—'
+        : (ratings.fold<double>(0, (total, r) => total + r) / ratings.length)
+              .toStringAsFixed(2);
+
+    _sessionMonikers = {
+      for (final session in completed)
+        if (session['sessionId'] is String && session['seekerMoniker'] is String)
+          session['sessionId'] as String: session['seekerMoniker'] as String,
+    };
+    _recentEarnings = credits.take(4).toList();
+  }
+
   @override
   void dispose() {
+    _ledgerSub?.cancel();
+    _transactionsSub?.cancel();
+    _sessionsSub?.cancel();
     ChatController().removeListener(_onChatControllerChanged);
     SessionController().removeListener(_onSessionControllerChanged);
     _licenseController.dispose();
@@ -257,26 +351,26 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
             childAspectRatio: 1.3,
             children: [
               _buildMetricCard(
-                '2,480m',
+                '$_minutesListened',
                 'Minutes Listened',
                 Icons.timer,
                 brandColor,
               ),
               _buildMetricCard(
-                '148',
+                '$_seekersHelped',
                 'Seekers Helped',
                 Icons.volunteer_activism,
                 SafeTalkTheme.brandTerracotta,
               ),
               _buildMetricCard(
-                '4.95',
+                _averageRating,
                 'Feedback Rating',
                 Icons.star,
                 SafeTalkTheme.brandGold,
               ),
               _buildMetricCard(
-                '100%',
-                'Anonymity Kept',
+                '$_completedSessions',
+                'Completed Sessions',
                 Icons.verified_user,
                 brandColorLight,
               ),
@@ -765,7 +859,7 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
                     Expanded(
                       child: _buildEarningsMetric(
                         'Total Earned',
-                        '₹1,996',
+                        '₹${_totalEarned.toStringAsFixed(0)}',
                         brandColor,
                       ),
                     ),
@@ -777,7 +871,7 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
                     Expanded(
                       child: _buildEarningsMetric(
                         'Settled Sessions',
-                        '4',
+                        '$_creditedSessions',
                         SafeTalkTheme.brandGold,
                       ),
                     ),
@@ -868,41 +962,48 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
                 const SizedBox(height: 24),
 
                 Text(
-                  'RECENT SETTLED SESSIONS',
+                  'RECENT SESSION EARNINGS',
                   style: SafeTalkTheme.captionStyle(
                     color: SafeTalkTheme.textSecondary,
                   ).copyWith(fontWeight: FontWeight.bold, letterSpacing: 0.8),
                 ),
                 const SizedBox(height: 10),
 
-                // List of listener earnings items
-                _buildSettledSessionItem(
-                  moniker: 'Pine Pebble #107',
-                  date: '26 May 2026, 14:15',
-                  payout: '₹399',
-                  platformFee: '₹100 (Platform Fee)',
-                ),
-                const Divider(color: SafeTalkTheme.borderSage, height: 1),
-                _buildSettledSessionItem(
-                  moniker: 'Golden Fern #883',
-                  date: '24 May 2026, 11:30',
-                  payout: '₹399',
-                  platformFee: '₹100 (Platform Fee)',
-                ),
-                const Divider(color: SafeTalkTheme.borderSage, height: 1),
-                _buildSettledSessionItem(
-                  moniker: 'Ocean Breeze #204',
-                  date: '20 May 2026, 19:45',
-                  payout: '₹399',
-                  platformFee: '₹100 (Platform Fee)',
-                ),
-                const Divider(color: SafeTalkTheme.borderSage, height: 1),
-                _buildSettledSessionItem(
-                  moniker: 'Silent Oak #012',
-                  date: '17 May 2026, 16:00',
-                  payout: '₹399',
-                  platformFee: '₹100 (Platform Fee)',
-                ),
+                if (_recentEarnings.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(
+                      'No completed sessions yet. Earnings from finished sessions will appear here.',
+                      style: SafeTalkTheme.captionStyle(
+                        color: SafeTalkTheme.textSecondary,
+                      ),
+                    ),
+                  )
+                else
+                  Column(
+                    children: [
+                      for (int i = 0; i < _recentEarnings.length; i++) ...[
+                        if (i > 0)
+                          const Divider(color: SafeTalkTheme.borderSage, height: 1),
+                        _buildSettledSessionItem(
+                          moniker:
+                              _sessionMonikers[_recentEarnings[i]['sessionId']] ??
+                              (_recentEarnings[i]['description']?.toString() ??
+                                  'Peer Session'),
+                          date: _recentEarnings[i]['timestamp'] is DateTime
+                              ? _formatEarningsDate(
+                                  _recentEarnings[i]['timestamp'] as DateTime,
+                                )
+                              : 'Recent',
+                          detail: _recentEarnings[i]['durationMinutes'] != null
+                              ? '${_recentEarnings[i]['durationMinutes']} mins'
+                              : 'Session credit',
+                          payout:
+                              '+₹${(_recentEarnings[i]['amount'] as num?)?.toDouble().toStringAsFixed(0) ?? '0'}',
+                        ),
+                      ],
+                    ],
+                  ),
               ],
             ),
           ),
@@ -957,7 +1058,7 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
       if (mounted) {
         setState(() {
           _isPayoutRequesting = false;
-          _pendingPayout = 0.0;
+          if (res['success'] == true) _pendingPayout = 0.0;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -1009,11 +1110,21 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
     );
   }
 
+  String _formatEarningsDate(DateTime dateTime) {
+    final months = const [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final time =
+        '${dateTime.hour.toString().padLeft(2, '0')}:${dateTime.minute.toString().padLeft(2, '0')}';
+    return '${dateTime.day} ${months[dateTime.month - 1]} ${dateTime.year}, $time';
+  }
+
   Widget _buildSettledSessionItem({
     required String moniker,
     required String date,
     required String payout,
-    required String platformFee,
+    required String detail,
   }) {
     final isTherapist = SessionController().isTherapist;
     final brandColor = SafeTalkTheme.getListenerColor(isTherapist);
@@ -1039,7 +1150,7 @@ class _ListenerProfileScreenState extends State<ListenerProfileScreen> {
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerLeft,
                   child: Text(
-                    '$date • $platformFee',
+                    '$date • $detail',
                     style: SafeTalkTheme.captionStyle(
                       color: SafeTalkTheme.textSecondary,
                     ),
