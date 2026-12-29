@@ -2,13 +2,15 @@
 
 This document describes the financial architecture, billing tariff, and ledger audit mechanisms governing SafeTalk sessions and listener payouts (A3.1 - D-06).
 
+> **Beta status (29 December 2026):** The shipped closed-beta build runs with `BETA_MODE=true` — seekers are **not charged** and sessions start free when a listener accepts. Listener earnings credits below are simulated accounting entries only, and `processPayout` is hard-disabled (`PAYOUTS_ENABLED = false`). The paid flow described here is implemented in code but **not active**. Do not enable it without real payouts and a payment security review; see the [Operations Handover Brief](../operations_handover_brief.md).
+
 ---
 
-## 1. Rate Tariff & Economics Specification
+## 1. Rate Tariff & Economics Specification (paid mode, not active in beta)
 
-SafeTalk operates on a transparent, single-source-of-truth financial model:
+SafeTalk's paid-mode financial model is:
 
-*   **Seeker Session Charge**: **₹150.00 INR** flat fee per session (up to 10 minutes), captured server-authoritatively via Razorpay standard checkout and verified via webhook HMAC signatures.
+*   **Seeker Session Charge (paid mode)**: **₹150.00 INR** flat fee per session (up to 10 minutes), captured server-authoritatively via Razorpay standard checkout and verified via webhook HMAC signatures (`payment.captured`, amount/currency check, idempotent on `paymentId`).
 *   **Listener Remuneration Rate**: **₹5.00 INR** per minute metered against verified call/chat session duration.
 *   **Minimum Duration**: 1 minute.
 *   **Standard Ceiling**: 10 minutes (maximum earned: ₹50.00 INR per standard session; hard capped at 15 minutes for grace periods).
@@ -53,22 +55,19 @@ SafeTalk operates on a transparent, single-source-of-truth financial model:
     });
     ```
     *This runs fully isolated on the server side; security rules forbid client-side write access to ledgers and transactions.*
+    *Idempotency caveat:* the `transactions/credit_<sessionId>` document ID is deterministic, but `pendingPayout: FieldValue.increment(earned)` is not guarded by that ID. A Cloud Function retry can double-credit `pendingPayout`; fix this before paid launch. Credits use the server-assigned `listenerId` only (client-writable target UID fields are ignored).
 
 ---
 
-## 3. Payout Settlement & Bank Transfer
+## 3. Payout Settlement & Bank Transfer — **DISABLED in closed beta**
 
-1.  **Payout Request**: When the listener requests a settlement via the [TransactionsScreen](file:///d:/Coding/safe_talk/app/lib/screens/listener/transactions_screen.dart) or Profile screen, it triggers the HTTPS callable function `processPayout`.
-2.  **Authorization**: The function enforces `request.auth.uid === listenerUid` or admin privileges. Client-supplied amounts are ignored.
-3.  **Transaction Settlement**: Within a Firestore transaction:
-    *   `pendingPayout` is read directly from `/ledgers/{listenerUid}`. If $\le 0$, the request is safely rejected.
-    *   `pendingPayout` is reset to `0.0`.
-    *   `totalEarned` is incremented by the settled amount.
-    *   `lastPayoutAt` is updated with `FieldValue.serverTimestamp()`.
-    *   An audit record is appended to `/ledgers/{listenerUid}/payouts/{payoutId}` and `/ledgers/{listenerUid}/transactions/{txId}` (type `"debit"`).
-4.  **RazorpayX API Integration**: In production environments with active RazorpayX corporate credentials, the function dispatches the transfer to the RazorpayX Payouts API using the payout ID as the idempotency key. In sandbox/staging environments, the payout is simulated with full internal ledger consistency.
+1.  **Payout Request**: When the listener requests a settlement via the [TransactionsScreen](https://github.com/Safetalk-dev/Safetalk_app/blob/main/app/lib/screens/listener/transactions_screen.dart) or Profile screen, it calls the HTTPS callable function `processPayout`.
+2.  **Hard gate**: `processPayout` sets `PAYOUTS_ENABLED = false` and immediately throws `failed-precondition` ("Bank payouts are not enabled in this release. Your pending earnings are safe and will be payable once payouts go live."). **No settlement transaction executes and no bank transfer is made.**
+3.  **Authorization (only reachable if the gate is removed)**: `request.auth.uid === listenerUid` or admin privileges; client-supplied amounts are ignored.
+4.  **Unreachable settlement code (specification only, unsafe as written)**: within a Firestore transaction it reads `pendingPayout`, resets it to `0.0`, increments `totalEarned`, sets `lastPayoutAt: FieldValue.serverTimestamp()`, and appends `/ledgers/{listenerUid}/payouts/{payoutId}` plus a `"debit"` transaction. The payout ID uses `Date.now()`, so retries can create duplicate records.
+5.  **Missing RazorpayX integration**: the only API call is `logger.info("Triggering RazorpayX Payout ...")` / `"Mocking RazorpayX API call"`. Even if `PAYOUTS_ENABLED` were flipped, the function would mark a debit and payout as `"completed"` **without calling any bank payout provider**. Real RazorpayX (or equivalent) settlement plus verified webhooks must be implemented before any paid launch.
 
 ---
 
 ### Navigation
-**◄ [Previous: Security & Cryptography](file:///d:/Coding/safe_talk/docs/architecture/security_cryptography.md)** | **[Table of Contents](file:///d:/Coding/safe_talk/docs/system_architecture_specification.md)** | Next: None
+**◄ [Previous: Security & Cryptography](https://github.com/Safetalk-dev/Safetalk_app/blob/main/docs/architecture/security_cryptography.md)** | **[Table of Contents](https://github.com/Safetalk-dev/Safetalk_app/blob/main/docs/system_architecture_specification.md)** | Next: None

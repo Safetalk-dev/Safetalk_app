@@ -1,5 +1,7 @@
 # SafeTalk — Future Actions
 
+> ⚠️ **HISTORICAL BACKLOG — ~90% COMPLETE / SUPERSEDED (29 December 2026).** This September 2026 action list was written against the old `77aa377` tree described in [`project_state_spec.md`](./project_state_spec.md). Waves 0–7 below (integration tests, online listener writes, onboarding rules, server language matching, per-session `sessionKey` chat encryption, webhook verification, `processPayout` authorization, ledger UI, FCM/notifications/history persistence, Google SSO fingerprints, CI repairs) have since been implemented; `flutter analyze` is clean and 44/44 Flutter tests pass. The closed beta has shipped as a free direct-APK download. **Still open from this backlog:** real two-device E2E test (A0.2), Firebase App Check / rate limiting (A2.8), real RazorpayX payout provider (A3.6), 30-day transcript purge, account deletion, and legal review. See [`operations_handover_brief.md`](./operations_handover_brief.md) for current truth.
+
 **Created:** 2026-09-01
 **Companion to:** [`project_state_spec.md`](./project_state_spec.md) — every `D-xx` reference points to a discrepancy documented there.
 

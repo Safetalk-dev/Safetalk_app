@@ -1,23 +1,21 @@
 # SafeTalk User Intervention & Release Manual
 
-This document details all operations requiring your manual intervention. Since SafeTalk is a client project, these integrations require account access, security configurations, and API credentials that only the owner can establish.
+> ⚠️ **SUPERSEDED OPERATIONAL PROCEDURE (29 December 2026).** All four Cloud Function secrets are already set in GCP Secret Manager and 8 functions are deployed/ACTIVE in `safe-talk-767df`; there is **no Google Play / Fastlane release path** and **no Play closed-testing or Razorpay test-payment run** — the closed beta is free and distributed as a direct signed APK download. For current procedures see [operations_handover_brief.md](./operations_handover_brief.md), [firebase_agora_setup_plain_language.md](./firebase_agora_setup_plain_language.md) (non-technical setup), and [android_distribution.md](./android_distribution.md). Keep §1 only as guidance for rotating secrets or provisioning a new environment.
+
+This document details operations requiring manual owner intervention. Since SafeTalk is a client project, these integrations require account access, security configurations, and API credentials that only the owner can establish.
 
 ---
 
-## 1. Firebase Secret Manager (Cloud Deploy)
-Before deploying the Cloud Functions to production, you must set the production secret keys via the Firebase CLI.
-
-Run the following commands locally:
+## 1. Firebase Secret Manager (Cloud Deploy) — **already done; use for rotation only**
+`AGORA_APP_ID`, `AGORA_APP_CERTIFICATE`, `RAZORPAY_KEY_ID`, and `RAZORPAY_KEY_SECRET` are already set in GCP Secret Manager and bound to the deployed functions. To rotate a secret (the CLI prompts for the value on stdin — do **not** pass `="VALUE"` as an argument):
 ```bash
-# 1. Set Agora App Credentials
-firebase functions:secrets:set AGORA_APP_ID="YOUR_PRODUCTION_AGORA_APP_ID"
-firebase functions:secrets:set AGORA_APP_CERTIFICATE="YOUR_PRODUCTION_AGORA_APP_CERTIFICATE"
-
-# 2. Set Razorpay API Credentials
-firebase functions:secrets:set RAZORPAY_KEY_ID="YOUR_PRODUCTION_RAZORPAY_KEY_ID"
-firebase functions:secrets:set RAZORPAY_KEY_SECRET="YOUR_PRODUCTION_RAZORPAY_KEY_SECRET"
+firebase functions:secrets:set AGORA_APP_ID
+firebase functions:secrets:set AGORA_APP_CERTIFICATE
+firebase functions:secrets:set RAZORPAY_KEY_ID
+firebase functions:secrets:set RAZORPAY_KEY_SECRET
+firebase deploy --only functions
 ```
-*Note*: These values are stored in GCP Secret Manager and bound dynamically to your functions without exposing them in the source code repository.
+*Note*: These values are stored in GCP Secret Manager and bound dynamically to your functions without exposing them in the source code repository. The Agora project must remain in **Secured mode (App ID + App Certificate)**.
 
 ---
 

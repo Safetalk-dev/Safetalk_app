@@ -4,7 +4,7 @@ This page outlines the cryptographic vault design, session chat encryption, Fire
 
 ---
 
-## 1. Local Cryptography Vault ([VaultService](file:///d:/Coding/safe_talk/app/lib/services/vault_service.dart))
+## 1. Local Cryptography Vault ([VaultService](https://github.com/Safetalk-dev/Safetalk_app/blob/main/app/lib/services/vault_service.dart))
 
 To protect users' sensitive emotional logs (Diaries), SafeTalk implements a client-side Zero-Knowledge Vault:
 
@@ -30,7 +30,7 @@ To protect users' sensitive emotional logs (Diaries), SafeTalk implements a clie
 
 ---
 
-## 2. Session Chat Messaging Security ([ChatCryptoService](file:///d:/Coding/safe_talk/app/lib/services/chat_crypto_service.dart))
+## 2. Session Chat Messaging Security ([ChatCryptoService](https://github.com/Safetalk-dev/Safetalk_app/blob/main/app/lib/services/chat_crypto_service.dart))
 
 For real-time peer communication during active sessions, SafeTalk uses per-session symmetric authenticated encryption:
 
@@ -53,27 +53,32 @@ For real-time peer communication during active sessions, SafeTalk uses per-sessi
 
 ## 3. Firestore Access Control Rules
 
-Access control is locked down inside [firestore.rules](file:///d:/Coding/safe_talk/firestore.rules):
+Access control is locked down inside [firestore.rules](https://github.com/Safetalk-dev/Safetalk_app/blob/main/firestore.rules):
 *   **`users`**: Allow reads on your own document or any document belonging to a `"listener"`. Allow writes only on your own document.
-*   **`sessions`**: Allow read access only if the authenticated user's UID matches `seekerId` or `listenerId`. Status transitions are strictly gated:
+*   **`sessions`**: Allow read access only if the authenticated user's UID matches `seekerId` or `listenerId`. Immutable fields (`seekerId`, `createdAt`, server-assigned `listenerId`) and status transitions are strictly gated:
     - `pending` can only be set upon initial creation by the seeker.
-    - `payment_pending` can only be set by the matched listener.
-    - `active` client writes are **denied**; activation is exclusively performed by the trusted `razorpayWebhook`.
-    - Reviving `completed` sessions back to `active` is strictly blocked.
-*   **`sessions/{sessionId}/messages`**: Check the parent session document via a `get()` rule to verify that the requester is an active participant in the session before allowing read/write operations on messages.
-*   **`ledgers`**: Deny all write operations by clients. Only allow listeners to read their own ledger details.
+    - `payment_pending` can only be set by the matched listener (paid mode).
+    - `pending → active` by the **assigned listener** is allowed for the free closed beta (`BETA_MODE=true`); with `BETA_MODE=false`, activation is exclusively performed by the trusted `razorpayWebhook`.
+    - Either participant may move `active → completed`, and the seeker may cancel `pending`/`payment_pending`. Terminal states (`completed`, `cancelled`, `rejected`, `timeout`) are irreversible.
+*   **`sessions/{sessionId}/messages`** and **`reviews`**: Check the parent session document via a `get()` rule to verify that the requester is a participant in the session before allowing read/write operations.
+*   **`reports`**: Any authenticated user may create a report whose `reporterId == request.auth.uid`; reads/updates/deletes are server-only (Admin SDK). `onSafetyReportCreated` writes server-only `admin_alerts` and pushes FCM to `users` where `role == "admin"`.
+*   **`blocks`**: Both sides can read; only the blocker can create/delete their own one-way block. Matching excludes blocked pairs in both directions.
+*   **`ledgers`** (and `payouts`/`transactions` subcollections): Deny all write operations by clients. Only allow listeners to read their own ledger details.
 *   **`notifications` & `mood_checkins`**: Strictly isolated to document owners (`request.auth.uid == userId`).
 
 ---
 
 ## 4. Webhook Signature Verification
 
-The Razorpay webhook handler validates requests using `crypto` inside [index.js](file:///d:/Coding/safe_talk/firebase/functions/index.js):
-1.  Extracts the `x-razorpay-signature` from request headers.
-2.  Computes the HMAC-SHA256 digest of the raw request body using `RAZORPAY_KEY_SECRET`.
-3.  Compares the digest against the header signature using timing-safe comparisons. If valid, updates session status to `"active"`.
+The Razorpay webhook handler (`razorpayWebhook` in [index.js](https://github.com/Safetalk-dev/Safetalk_app/blob/main/firebase/functions/index.js)) validates requests using `crypto`:
+1.  Extracts `x-razorpay-signature` from request headers; missing or invalid signature returns `400`.
+2.  Computes the HMAC-SHA256 digest of `req.rawBody` using `RAZORPAY_KEY_SECRET` and compares the hex digests (note: direct string comparison, **not** `crypto.timingSafeEqual` — a hardening candidate).
+3.  Ignores `payment.authorized` and any event other than `payment.captured`.
+4.  Requires `payment.notes.sessionId`, `amount === 15000` paise, and `currency === "INR"`.
+5.  Applies idempotency via `data.paymentId === payment.id`, and only activates `payment_pending`/`pending` sessions.
+6.  **Known gap:** uses `RAZORPAY_KEY_SECRET` as the webhook secret rather than a dedicated webhook secret, and the paid path has no server-created Razorpay order. Keep `BETA_MODE=true` until resolved.
 
 ---
 
 ### Navigation
-**◄ [Previous: Database Schemas](file:///d:/Coding/safe_talk/docs/architecture/database_schema.md)** | **[Table of Contents](file:///d:/Coding/safe_talk/docs/system_architecture_specification.md)** | **[Next: Billing & Payouts](file:///d:/Coding/safe_talk/docs/architecture/billing_payouts.md) ──►**
+**◄ [Previous: Database Schemas](https://github.com/Safetalk-dev/Safetalk_app/blob/main/docs/architecture/database_schema.md)** | **[Table of Contents](https://github.com/Safetalk-dev/Safetalk_app/blob/main/docs/system_architecture_specification.md)** | **[Next: Billing & Payouts](https://github.com/Safetalk-dev/Safetalk_app/blob/main/docs/architecture/billing_payouts.md) ──►**

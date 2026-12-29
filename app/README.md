@@ -1,6 +1,8 @@
 # SafeTalk: Product & Technical Architecture Specifications
 
-SafeTalk is a premium, secure, double-encrypted, and anonymized safe-listening and counseling platform. It bridges the gap between active emotional support, professional clinical therapy, and total seeker confidentiality.
+> ⚠️ **DESIGN BLUEPRINT WITH STALE CLAIMS (corrected 29 December 2026).** The product spec below mixes accurate vault/theme details with pre-beta assumptions. Current shipped reality: **free closed beta** (`BETA_MODE=true`, no ₹150 in-app checkout, bank payouts hard-disabled), **chat + Agora voice only** (video is "Coming Soon" and blocked), **encrypted chat transcripts are retained indefinitely in Firestore** and decrypted in history (`sessionKey` is stored on `sessions/{id}`), and **roles come from Firestore `users/{uid}.role`, not email substrings**. For current operational truth see [`docs/operations_handover_brief.md`](../docs/operations_handover_brief.md) and [`docs/architecture/`](../docs/architecture/overview.md).
+
+SafeTalk is a secure, anonymized safe-listening and peer-support platform. It bridges the gap between active emotional support, professional clinical therapy, and seeker confidentiality.
 
 This document serves as the master blueprint for the product’s design system, cryptographic workflows, functional behaviors, user flows, and technical systems.
 
@@ -12,7 +14,7 @@ This document serves as the master blueprint for the product’s design system, 
 Traditional mental health avenues are often high-friction, expensive, and present significant privacy concerns. Seekers are hesitant to share vulnerable struggles due to fear of social exposure, digital tracing, or prohibitive pricing structures. Conversely, qualified peer counselors and licensed therapists lack secure, lightweight tools to manage high-confidentiality caseloads, secure journals, and structured timed sessions.
 
 ### The Solution: SafeTalk
-SafeTalk provides a luminous, zero-trace, glassmorphic haven. By offering anonymous matching, unified low-barrier session pricing (₹150), and locally encrypted client journals, SafeTalk makes professional peer support and prestigious clinical therapy accessible on-demand, under absolute cryptographic protection.
+SafeTalk provides a luminous, glassmorphic haven. In the current **free closed beta**, it offers anonymous matching, chat and voice sessions without in-app payment, and locally encrypted listener journals. Paid pricing (₹150) and bank payouts are staged for a later release once verified.
 
 ---
 
@@ -46,36 +48,32 @@ graph TD
 | **Persona Moniker** | Anxious Seeker / "Mist Pebble #482" | Compassionate Peer / Amber R. | Verified Clinical Specialist |
 | **Primary Goal** | Emotional containment & relief | Active support & secondary income | Clinical diagnosis, counseling & therapy |
 | **Theme Alignment** | Terracotta Seeker Theme | Soothing Sage Green Theme | Royal Amethyst Prestige Theme |
-| **Pricing Context** | Pays ₹150 per secure timed capsule | Earns standard fee minus platform fee | Earns prestige rate with verified credentials |
-| **Caseload Access** | Zero permanent logs (deleted post-session) | Accesses locally-sealed PIN vault | Accesses certified, board-registered journal vault |
+| **Pricing Context (beta)** | Free during beta (₹150 paid mode staged) | ₹5/min simulated ledger credit; bank payouts hard-disabled | Same listener ledger; no therapist rate multiplier |
+| **Caseload Access** | Encrypted transcripts retained in Firestore history | Accesses locally-sealed PIN vault | Accesses locally-sealed PIN vault |
 
 ---
 
 ## ⚙️ 4. System Architecture & State Machine
 
-The interaction loop is managed by `SessionController` (matching and active call states) and `ChatController` (simulated thread history and secure local vaults). Both are wired as global change notifiers that trigger real-time UI swaps on active screens.
+The interaction loop is managed by `SessionController` (`SessionPhase`: `idle`, `seekerRequesting`, `listenerIncoming`, `paymentPending`, `callActive`, `callEnded`) plus Firestore `sessions/{id}` streams, and `ChatController` (local JSON/offline threads and the encrypted PIN journal vault). Session chat itself uses live Firestore messages.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Idle
-    Idle --> SeekerSelectingMode: Seeker taps Connect Now
-    SeekerSelectingMode --> SeekerPaying: Mode Selected (Messages/Voice/Video)
-    SeekerPaying --> SeekerRequesting: Razorpay Payment Successful (₹150)
-    SeekerRequesting --> ListenerIncoming: Match Identified in Support Queue
-    ListenerIncoming --> SessionActive: Helper Swipes to Listen
-    SessionActive --> SessionExpiring: Timer Starts Counting Down
-    SessionExpiring --> SeekerRating: Timer Hits Zero or End Session Tapped
-    SessionActive --> SeekerRating: Seeker Hangs Up
-    SessionActive --> HelperIdle: Helper Hangs Up
-    SeekerRating --> Idle: Skip or Submit Feedback
-    HelperIdle --> Idle: Returned to Available Queue
+    [*] --> idle
+    idle --> seekerRequesting: Seeker selects Messages/Voice and creates sessions/{id} (pending)
+    seekerRequesting --> listenerIncoming: autoMatchSession assigns listener (language + block filter)
+    listenerIncoming --> callActive: Listener accepts (beta: no payment)
+    listenerIncoming --> paymentPending: Listener accepts (paid mode only)
+    paymentPending --> callActive: razorpayWebhook payment.captured
+    callActive --> callEnded: Either side ends (status completed) or 10-min autoTimeoutSessions
+    callEnded --> idle: Rating / feedback / return to idle
 ```
 
 ---
 
-## 🔒 5. Double-Encryption Vault Architecture
+## 🔒 5. Local Journal Vault & Session Chat Encryption
 
-Seeker privacy is protected via a zero-knowledge local database vault inside `VaultService`. Case records never touch an external cloud in cleartext.
+Listener journal notes are protected by a zero-knowledge local vault inside `VaultService` and never touch an external cloud in cleartext. **Separately**, chat messages use a single AES-256-GCM layer with a random per-session `sessionKey` stored on `sessions/{id}` in Firestore — cloud-readable by Firebase Admin, not zero-knowledge end-to-end encryption.
 
 ### Cryptographic Workflow
 1. **Key Derivation (PBKDF2)**:
@@ -87,9 +85,9 @@ Seeker privacy is protected via a zero-knowledge local database vault inside `Va
    - A unique 96-bit **Initialization Vector (IV/Nonce)** is generated for GCM.
    - The master key, nonce, and cleartext are passed to **AES-GCM-256**, yielding a **ciphertext** and a **128-bit authentication MAC tag**.
    - Payload is stored in local storage as a Base64-encoded package: `ciphertext`, `nonce`, and `mac`.
-3. **Zero-Trace Memory Management**:
-   - Decrypted notes are held in volatile RAM.
-   - Locking the vault immediately overwrites key registers and clears RAM buffers, ensuring absolute forensic protection.
+3. **Lock Behavior (accurate scope)**:
+   - Decrypted notes are held in memory while unlocked; master keys are re-derived per operation rather than cached.
+   - Locking sets `_userPin = null` and clears the in-memory note maps; listener notes are stripped before offline thread JSON is written. Dart string reassignment does **not** wipe previous heap bytes/registers, so "absolute forensic protection" is not claimed.
 
 ```mermaid
 graph TD
@@ -122,16 +120,11 @@ graph TD
 
 ---
 
-## 💸 6. Simplified Razorpay Billing Integration
+## 💸 6. Billing Integration — **inactive in closed beta**
 
-To streamline high-friction billing steps, SafeTalk simplifies seeker checkouts into a single-action unified gateway.
-
-- **Unified Price Point**: All timed communication modes (Messages, Voice, or Video) cost a standardized **₹150** fee.
-- **Razorpay Secure Gateway**: Discarded auxiliary choices (GPay, PhonePe, Paytm, manual UPI inputs). Seekers tap a single preselected "Razorpay Gateway (Recommended)" choice, initiating a secure checkout overlay.
-- **Dynamic Checkouts**: The checkout sheet dynamically compiles billing summaries matching the chosen mode:
-  - **Messages Session**: 10 Minutes @ ₹150
-  - **Voice Call**: 10 Minutes @ ₹150
-  - **Video Call**: 7 Minutes @ ₹150
+- **Closed beta (`BETA_MODE=true`, shipped):** sessions are **free**; prices display `"Free during beta"`, the listener's accept moves `pending → active` directly, and the Razorpay checkout/invoice UI is never rendered.
+- **Paid mode (`BETA_MODE=false`, staged, not shipped):** ₹150 flat fee for **10-minute Messages or Voice** sessions via Razorpay Standard Checkout (native SDK presents its own UPI/card options); `razorpayWebhook` verifies HMAC signature, requires `payment.captured` at 15000 paise INR, and is idempotent. Video is **not** offered.
+- **Listener credits:** `onSessionCompleted` credits ₹5/min (min 1, max 15 min) to `ledgers/{uid}.pendingPayout` in beta as simulated accounting; `processPayout` is hard-disabled (`PAYOUTS_ENABLED = false`).
 
 ---
 
@@ -145,7 +138,7 @@ SafeTalk features a sophisticated, responsive glassmorphic aesthetic built on va
 - **Terracotta Seeker Accents** (`0xFF6C82C5`): A calming, comforting slate periwinkle blue designated for seekers.
 
 ### Dynamic Counselor Theme Shifts
-SafeTalk automatically changes its entire interface layout color scheme based on the active counselor's credential status:
+Dark mode is a user toggle; the listener workspace also shifts between Sage Green and Royal Amethyst via a **local, simulated** "Verify Clinical Credentials" action (not persisted as a Firestore role):
 
 ```
                PEER SPECIALIST                        LICENSED THERAPIST
@@ -161,8 +154,8 @@ SafeTalk automatically changes its entire interface layout color scheme based on
 ```
 
 #### Triggering Shifting Behaviors
-1. **Prestige Email Authentication**: During counselor login (`login_screen.dart`), if the input email contains `"therapist"`, the app automatically logs the helper in under therapist credentials (`SessionController().isTherapist = true`).
-2. **Interactive Board Verification**: Counselor profiles (`profile_screen.dart`) contain an interactive "Clinical Status" card. Peer helpers can enter a license ID (e.g. `LCSW-99824-A`) and tap "Verify Clinical Credentials" to instantly switch the app theme to Royal Amethyst!
+1. **Role from Firestore (not email)**: `AuthWrapper` routes on `users/{uid}.role` (`pending` → onboarding; `listener` → listener app; otherwise seeker). New users start with `role: "pending"` from `onUserAuthCreated`. There is no email-substring role trigger.
+2. **Simulated Board Verification**: Counselor profiles (`profile_screen.dart`) contain an interactive "Clinical Status" card. Entering a license ID and tapping "Verify Clinical Credentials" runs a local 1.2-second timer and switches the theme to Royal Amethyst; it does **not** verify credentials or modify the Firestore role.
 3. **App-wide Propagation**: Layouts, unread channels, notification badges, macro chips, note vault locked status sheets, active session counting timers, and chat bubbles dynamically re-render color aesthetics between Soothing Sage Green and prestige Royal Amethyst Purple immediately.
 
 ---
@@ -172,10 +165,10 @@ SafeTalk automatically changes its entire interface layout color scheme based on
 *Based on Product Manager Toolkit best practices.*
 
 1. **North Star Metric: Confidential Containment Minutes (CCM)**
-   - *Definition*: The cumulative sum of double-encrypted, safely completed connection minutes across Messages, Voice, and Video sessions.
+   - *Definition*: The cumulative sum of AES-256-GCM encrypted, safely completed connection minutes across Messages and Voice sessions.
    - *Why*: Directly reflects the core value delivered to seekers (containment time) and counselors (duty desk utilization).
 2. **Leading Metrics (Input Funnel)**:
-   - **Activation**: % of matched sessions that complete payment via Razorpay.
+   - **Activation**: % of matched sessions that reach `active` and are completed (payment via Razorpay only after paid launch).
    - **Retention**: Seeker recurrence rate (percentage of users returning for another secure match within 30 days).
    - **Prestige Penetration**: % of counselor cohort upgraded to verified Licensed Therapist status.
    - **Macro Empathy Ratio**: Average counselor response time using active empathy macros vs raw inputs.
@@ -190,26 +183,37 @@ app/
 ├── lib/
 │   ├── main.dart                  # Application entry point & router
 │   ├── controllers/
-│   │   ├── session_controller.dart # SessionPhase state & matching controller
-│   │   └── chat_controller.dart    # Encrypted notes & chat thread controller
-│   ├── services/
-│   │   └── vault_service.dart      # AES-GCM + PBKDF2 cryptography service
+│   │   ├── session_controller.dart # SessionPhase state, betaMode & matching controller
+│   │   └── chat_controller.dart    # Encrypted notes & local JSON thread controller
+│   ├── models/
+│   │   └── session_model.dart      # SessionType normalization & parsing
+│   ├── constants/
+│   │   └── languages.dart          # ISO language codes
+│   ├── services/                  # 14 services: auth, user, session, matcher, chat_crypto,
+│   │                              # vault, ledger, razorpay, push_notification, mood, etc.
 │   ├── theme/
 │   │   └── tokens.dart             # Styling metrics & Sage/Amethyst brand colors
 │   ├── screens/
 │   │   ├── shared/
-│   │   │   ├── login_screen.dart   # Email verification with typing shifts
-│   │   │   ├── session_chat_screen.dart # [NEW] Timed messaging capsule room
-│   │   │   ├── voice_call_screen.dart   # 10-minute Voice Session screen
-│   │   │   └── video_call_screen.dart   # 7-minute Video Session screen
+│   │   │   ├── login_screen.dart   # Email/password + Google sign-in
+│   │   │   ├── session_chat_screen.dart # Timed Firestore messaging room (sessionKey decrypt)
+│   │   │   ├── history_screen.dart      # Decrypted Firestore session transcripts
+│   │   │   ├── auth_wrapper.dart        # Firestore role onboarding router
+│   │   │   ├── onboarding_screen.dart   # Role & language selection
+│   │   │   ├── voice_call_screen.dart   # 10-minute Agora voice session
+│   │   │   └── video_call_screen.dart   # Unused mock UI ("Coming Soon", no Agora)
 │   │   ├── listener/
 │   │   │   ├── accept_user_screen.dart  # Active matching queue & swipe card
-│   │   │   ├── listener_layout.dart     # Counselor tab controller with dynamic swappings
+│   │   │   ├── listener_layout.dart     # Counselor tab controller
+│   │   │   ├── dashboard_screen.dart    # Listener dashboard
+│   │   │   ├── transactions_screen.dart # Live ledger & transactions
 │   │   │   ├── messages_screen.dart     # Caseload channels & note vaults
-│   │   │   └── profile_screen.dart      # Credentials verification profile tab
+│   │   │   ├── profile_screen.dart      # Live derived performance & earnings
+│   │   │   └── regulars_screen.dart / notification_screen.dart
 │   │   └── user/
-│   │       ├── explore_screen.dart      # Seeker connection hub
-│   │       ├── request_screen.dart      # Simplified Razorpay billing screen
+│   │       ├── explore_screen.dart      # Seeker connection hub (Video = Coming Soon)
+│   │       ├── request_screen.dart      # Request/matching & beta connecting UI
+│   │       ├── regulars_screen.dart / notification_screen.dart / messages_screen.dart
 │   │       └── user_layout.dart         # Seeker routing control
 │   └── widgets/
 │       ├── breathing_pulse.dart     # Therapeutic breathing animations

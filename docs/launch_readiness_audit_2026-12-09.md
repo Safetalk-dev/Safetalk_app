@@ -1,5 +1,7 @@
 # SafeTalk — Launch Readiness Audit
 
+> ⚠️ **POINT-IN-TIME AUDIT — MAIN BODY SUPERSEDED (29 December 2026).** Sections 1–12 describe the 2026-12-09 pre-salvage code. The fixes are listed in **Appendix C** below and were subsequently committed (`3a4b0e0`, `f59f843`, `e05803a`, `c2b54e8`, `1b40e45`), deployed (Firestore rules + 8 Cloud Functions ACTIVE in `safe-talk-767df`), and packaged as a signed APK (`SafeTalk-1.0.0.apk`, 247,724,502 bytes, SHA-256 `75983321a14852a15947e8b2813c45a511ce7937352b130648f0500f31f28778`) distributed as a direct download from `safetalk-website.vercel.app`. Current operational truth is in [`operations_handover_brief.md`](./operations_handover_brief.md). Still open: real-device verification, server-created Razorpay orders + dedicated webhook secret, real payout provider, 30-day transcript purge, legal review, and removing stale video/pricing copy on the website.
+
 **Date:** 2026-12-09
 **Scope:** Flutter app (`safe_talk_flutter/app`), Cloud Functions/Firestore (`firebase/functions`, `firestore.rules`), release/signing path. Website/APK hosting is referenced only where it changes the launch story.
 **Method:** Current source of truth only. `docs/future_actions.md` and `docs/project_state_spec.md` were treated as untrusted backlog notes, then each claimed fix was re-checked in code. No code was modified for this audit.
@@ -39,7 +41,7 @@ Ranking summary:
 |---|---|
 | `flutter analyze` | **No issues found** |
 | `flutter test` | **44/44 passing** |
-| Release APK | Built and published (`SafeTalk-1.0.0.apk`, 247,478,742 bytes) |
+| Release APK | Built and published (`SafeTalk-1.0.0.apk`, 247,478,742 bytes at audit time; **current published APK is 247,724,502 bytes**) |
 | Signing | Release keystore configured; SHA-1 `64:CA:A7:...:68:8D` |
 | Backend tests | 3 unit test files only; `auth.test.js` is stale (expects `role:"user"`) |
 | CI | Can build a release artifact with **stub** Firebase config and **debug** signing if secrets are absent |
@@ -447,7 +449,7 @@ Do not use until the checklist is green: "Pay ₹150 and connect in under a minu
 
 ## Appendix C — Remediation status (2026-12-09 salvage pass)
 
-What is now fixed in the working tree (not yet deployed or device-tested):
+What was fixed in the 2026-12-09 salvage pass (since committed, deployed, and built into the signed release APK; real-device verification of Google Sign-In, safety reporting, Agora voice, and two-device session end is still outstanding):
 
 - **B0 core loop:** `SessionController.initFromFirebaseUser()` is called on
   sign-in and before request creation, so a real `sessions/{id}` document is
@@ -475,8 +477,18 @@ What is now fixed in the working tree (not yet deployed or device-tested):
 - **Agora:** token generation fails closed and verifies the caller is a session
   participant; no more mock tokens.
 
-Still required before a paid public launch: deploy rules/functions, register
-the app signing fingerprints, real end-to-end device testing, a server-created
-Razorpay order + verified webhook secret, a real payout provider, and legal
-review of the in-app terms/privacy copy.
+Completed after this audit: Firestore rules and 8 Cloud Functions deployed and
+ACTIVE; signing SHA-1/SHA-256 registered in Firebase and `google-services.json`
+refreshed with `client_type: 1`; Agora/Razorpay secrets bound; signed APK
+published as a direct download with checksum. Later commits also fixed history
+decryption with `sessionKey` and sender mapping, synced terminal session status
+across chat/voice screens, added session-type routing, fixed the mobile header
+overflow, and replaced listener profile placeholder stats with live Firestore
+data.
+
+Still required before a paid public launch: real end-to-end device testing,
+a server-created Razorpay order + dedicated webhook secret, a real payout
+provider (bank payouts are hard-disabled), idempotent `pendingPayout` crediting,
+30-day message purge or corrected retention copy, legal review of the in-app
+terms/privacy copy, and removing stale video/pricing copy on the website.
 

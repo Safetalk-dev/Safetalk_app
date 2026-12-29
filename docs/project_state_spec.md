@@ -1,10 +1,12 @@
 # SafeTalk — Project State Specification
 
+> ⚠️ **HISTORICAL SNAPSHOT — SUPERSEDED (29 December 2026).** This is a point-in-time audit of commit `77aa377` (2026-09-01) and must **not** be read as the current state of the app. Most P0/P1 findings below (identity bootstrap, onboarding rules, server language matching, session-id-derived chat keys, webhook verification, local-only history, `processPayout` authorization, CI failures, Google SSO fingerprints) have since been fixed, and the product now ships as a free closed beta with no in-app payments and hard-disabled bank payouts. For current operational truth see [`operations_handover_brief.md`](./operations_handover_brief.md), [`launch_readiness_audit_2026-12-09.md`](./launch_readiness_audit_2026-12-09.md) (plus Appendix C), and the [`architecture/`](./architecture/overview.md) pages. Findings still relevant today: no real RazorpayX payout provider (A3.6), no 30-day transcript purge, no App Check/rate limiting, no in-app account deletion, no real two-device E2E test, and no legal review of policies.
+
 **Assessment date:** 2026-09-01
 **Commit assessed:** `77aa377` + uncommitted working tree (26 files, +803 / −725)
 **Scope:** Firebase backend completeness, Flutter app completeness, backend↔UI discrepancies and their semantic meaning.
 
-This document describes **what the system actually is**, as opposed to what `docs/phase_wise_goals.md` claims it is. Companion document: [`future_actions.md`](./future_actions.md).
+This document described **what the system actually was at that commit**, as opposed to what `docs/phase_wise_goals.md` claimed at the time. Companion document: [`future_actions.md`](./future_actions.md) (also historical).
 
 ---
 

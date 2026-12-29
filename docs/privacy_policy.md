@@ -1,5 +1,7 @@
 # SafeTalk — Privacy Policy
 
+> ⚠️ **SUPERSEDED DRAFT — NOT THE PUBLISHED POLICY (29 December 2026).** This July 2026 template is unreviewed and factually conflicts with the shipped closed-beta app. Do not publish or rely on it. Key conflicts: (1) encrypted chat messages **are retained indefinitely** in Firestore `sessions/{id}/messages` and shown in history — there is no deletion on session end or 30-day purge; (2) closed beta has **no in-app payments** and **no bank payouts**; (3) voice only, no video calling; (4) email/password sign-in is supported alongside Google SSO; (5) no in-app account-deletion flow exists. Legal review and a matching published privacy policy are still required. The currently published Terms of Service live in the website repo at `safe_talk/app/tos/page.tsx`. See [Operations Handover Brief](./operations_handover_brief.md).
+
 **Effective Date:** July 14, 2026
 **Last Updated:** July 14, 2026
 
@@ -53,7 +55,7 @@ SafeTalk employs a **double-encryption vault architecture**:
 - **Encryption**: AES-GCM-256 with unique 96-bit nonces and 128-bit authentication tags
 - **Zero-Trace Memory Management**: Decrypted data is held only in volatile RAM and is immediately wiped when the vault is locked
 
-Session conversations are **not stored** permanently. Message data is deleted after the session ends.
+~~Session conversations are **not stored** permanently. Message data is deleted after the session ends.~~ **[SUPERSEDED: encrypted messages are stored in Firestore `sessions/{id}/messages` indefinitely and decrypted in history; no deletion/purge job exists.]**
 
 ---
 
@@ -71,9 +73,9 @@ SafeTalk integrates with the following third-party services:
 
 ## 5. Data Retention
 
-- **Session messages**: Deleted upon session completion
+- **Session messages**: **[SUPERSEDED]** ~~Deleted upon session completion~~ — encrypted ciphertext is retained indefinitely in Firestore and shown in history
 - **Account data**: Retained while your account is active
-- **Payment records**: Retained for 5 years as required by applicable financial regulations
+- **Payment records**: **[SUPERSEDED]** ~~Retained for 5 years~~ — no in-app payments or payment-record retention exist in closed beta
 - **Encrypted vault notes**: Stored locally on the counselor's device only; SafeTalk has no access
 
 ---

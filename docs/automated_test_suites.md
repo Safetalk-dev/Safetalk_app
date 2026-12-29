@@ -2,6 +2,8 @@
 
 This document details the test suites integrated into the SafeTalk codebase, how to run them locally, their directory structure, and how they validate system integrity.
 
+> ⚠️ **Known failing backend tests (29 December 2026):** `flutter analyze` is clean and `flutter test` passes 44/44, but the Jest backend suite currently reports **2 failed / 18 passed (20 total)** with CI's exact command. `firebase/functions/__tests__/auth.test.js` still expects `role: "user"` (code now writes `"pending"` for onboarding), and `webhook.test.js` expects `payment.authorized` to activate a session (hardened webhook intentionally ignores authorizations and activates only on `payment.captured`). These stale tests block `firebase_ci.yml`'s deploy step on qualifying pushes to `main`; update the assertions to match current intentional behavior.
+
 ---
 
 ## 1. Test Suite Overview
@@ -16,20 +18,28 @@ SafeTalk contains two distinct testing layers:
 ## 2. Directory Structure
 
 ```
-safe_talk/
+safe_talk_flutter/
 ├── app/
 │   └── test/
-│       ├── matching_flow_test.dart         # Seeker-to-listener E2E matching simulation
+│       ├── matching_flow_test.dart         # SessionController state-machine matching simulation
+│       ├── regression_test.dart            # Regression coverage for prior launch blockers
 │       ├── widget_test.dart                # UI element assertion checks
+│       ├── models/
+│       │   └── user_model_test.dart        # UserModel parsing/serialization
 │       └── services/
+│           ├── auth_service_test.dart      # Auth & SSO error handling
+│           ├── chat_crypto_service_test.dart # Per-session AES-256-GCM encryption
+│           ├── ledger_service_test.dart    # Ledger parsing & streaming
 │           ├── matcher_service_test.dart   # Firestore online query validations
+│           ├── mood_service_test.dart      # Mood check-in persistence
+│           ├── notification_service_test.dart # Notifications parsing
 │           ├── user_service_test.dart      # User CRUD data transformations
-│           └── vault_service_test.dart     # PBKDF2/AES-GCM encryption tests
+│           └── vault_service_test.dart     # PBKDF2/AES-GCM diary vault tests
 │
 └── firebase/
     └── functions/
         └── __tests__/
-            ├── firestore.rules.test.js     # Security rules read/write permissions
+            ├── firestore.rules.test.js     # Security rules read/write & transition permissions
             ├── auth.test.js                # Auth onCreate background trigger profile setup
             └── webhook.test.js             # Razorpay signature & webhook processing
 ```
@@ -51,13 +61,17 @@ Backend tests require the **Firebase Local Emulator Suite** to run, as they vali
 
 To run all backend tests inside a clean emulator sandbox session:
 ```bash
-# From the root safe_talk directory
-firebase emulators:exec "npm --prefix firebase/functions test"
+# From the root safe_talk_flutter directory (matches .github/workflows/firebase_ci.yml)
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 \
+RAZORPAY_KEY_SECRET='local_mock_razorpay_key_secret' \
+GCLOUD_PROJECT='demo-safetalk' \
+firebase emulators:exec --project demo-safetalk --only firestore \
+  "npm --prefix firebase/functions test"
 ```
 This single command:
-1.  Starts the local Authentication and Firestore emulators.
-2.  Loads local firestore security rules ([firestore.rules](file:///d:/Coding/safe_talk/firestore.rules)).
-3.  Injects local variables from `firebase/functions/.env.local`.
+1.  Starts the local **Firestore** emulator in offline `demo-` project mode (Cloud Functions are wrapped in-process via `firebase-functions-test`; there is no `.env.local`).
+2.  Loads local firestore security rules ([firestore.rules](https://github.com/Safetalk-dev/Safetalk_app/blob/main/firestore.rules)).
+3.  Injects environment variables (`FIRESTORE_EMULATOR_HOST`, `RAZORPAY_KEY_SECRET`, `GCLOUD_PROJECT`) directly, as CI does.
 4.  Launches the Jest test runner to execute the test files.
 5.  Terminates all running emulators cleanly once completed.
 
@@ -65,18 +79,18 @@ This single command:
 
 ## 4. Test Suite Assertions (What is Validated)
 
-### 1. Cryptography Validation ([vault_service_test.dart](file:///d:/Coding/safe_talk/app/test/services/vault_service_test.dart))
+### 1. Cryptography Validation ([vault_service_test.dart](https://github.com/Safetalk-dev/Safetalk_app/blob/main/app/test/services/vault_service_test.dart))
 *   Verifies that plain-text records are successfully encrypted using PBKDF2-derived keys and AES-GCM.
 *   Asserts that decryption fails instantly with a `CryptographicException` if an incorrect PIN is supplied.
 
-### 2. Matching Integrity ([matching_flow_test.dart](file:///d:/Coding/safe_talk/app/test/matching_flow_test.dart))
-*   Simulates the complete cycle: Seeker sends a call request -> Firestore moves to pending -> matches an online listener -> status goes to payment pending on listener accept.
+### 2. Matching Integrity ([matching_flow_test.dart](https://github.com/Safetalk-dev/Safetalk_app/blob/main/app/test/matching_flow_test.dart))
+*   Exercises the `SessionController` state machine with mocks (no Firestore emulation): seeker requests a call, an online listener matches, and beta acceptance transitions directly to `callActive` (`betaMode = true`), skipping payment. A real two-device end-to-end test against the deployed backend is still outstanding.
 
-### 3. Firestore Security Rules ([firestore.rules.test.js](file:///d:/Coding/safe_talk/firebase/functions/__tests__/firestore.rules.test.js))
+### 3. Firestore Security Rules ([firestore.rules.test.js](https://github.com/Safetalk-dev/Safetalk_app/blob/main/firebase/functions/__tests__/firestore.rules.test.js))
 *   Asserts that users can read and write only their own user documents.
 *   Asserts that any authenticated user can read a `"listener"` profile.
-*   Asserts that read/write operations on `/sessions` are rejected for anyone who is not a participant in that session.
+*   Asserts that read/write operations on `/sessions` are rejected for anyone who is not a participant in that session; also covers immutable fields, status transitions (including the beta `pending → active` listener exception), `reports`, `blocks`, and `ledgers`.
 
-### 4. Payout Webhooks ([webhook.test.js](file:///d:/Coding/safe_talk/firebase/functions/__tests__/webhook.test.js))
-*   Asserts that a webhook request without the `x-razorpay-signature` header is rejected with a `400 Bad Request`.
-*   Asserts that signatures are validated correctly using HMAC-SHA256, and valid checkout notifications dynamically update matching session documents to `active` status in Firestore.
+### 4. Payout Webhooks ([webhook.test.js](https://github.com/Safetalk-dev/Safetalk_app/blob/main/firebase/functions/__tests__/webhook.test.js))
+*   Asserts that a webhook request without the `x-razorpay-signature` header is rejected with a `400 Bad Request`, and invalid signatures are rejected too.
+*   Asserts that signatures are validated using HMAC-SHA256 and valid `payment.captured` notifications update matching session documents to `active`; the deployed handler additionally checks `15000` paise / `INR`, ignores `payment.authorized`, and deduplicates on `paymentId`.

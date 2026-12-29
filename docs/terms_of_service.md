@@ -1,5 +1,7 @@
 # SafeTalk — Terms of Service
 
+> ⚠️ **SUPERSEDED DRAFT — NOT THE PUBLISHED TERMS (29 December 2026).** This July 2026 template is unreviewed and conflicts with the shipped closed-beta app. The currently published Terms of Service are in the website repo at `safe_talk/app/tos/page.tsx` (effective July 14, 2026; updated December 16, 2026). Key conflicts below: beta sessions are **free** (no ₹150 checkout), **no video calling**, encrypted messages are **retained** in Firestore (not deleted on session completion), bank payouts are **hard-disabled**, and email/password registration is supported alongside Google SSO. See [Operations Handover Brief](./operations_handover_brief.md).
+
 **Effective Date:** July 14, 2026
 **Last Updated:** July 14, 2026
 
@@ -33,19 +35,16 @@ You must be at least **18 years of age** to use SafeTalk. By creating an account
 ## 4. Session Terms
 
 ### 4.1 Pricing
-All counseling sessions are priced at a **unified rate of ₹150 (Indian Rupees)** per session, regardless of the communication mode:
-- **Messaging Session**: 10 minutes
-- **Voice Call**: 10 minutes
-- **Video Call**: 7 minutes
+**[SUPERSEDED — closed beta is free; no in-app checkout; no video calling.]** ~~All counseling sessions are priced at a unified rate of ₹150 (Indian Rupees) per session, regardless of the communication mode: Messaging 10 minutes / Voice Call 10 minutes / Video Call 7 minutes.~~
 
 ### 4.2 Payments
-Payments are processed through **Razorpay**. All transactions are final. Refunds may be issued at our sole discretion in cases of technical failure where a session could not be established.
+**[SUPERSEDED — Razorpay is wired for a future paid mode only and is inactive in beta.]** ~~Payments are processed through Razorpay. All transactions are final. Refunds may be issued at our sole discretion in cases of technical failure where a session could not be established.~~
 
 ### 4.3 Anonymity
 Seekers are assigned temporary, randomized monikers during sessions. Your real identity is not disclosed to Counselors.
 
 ### 4.4 Session Data
-Session conversations are **not permanently stored**. Message data is automatically deleted upon session completion. Counselor case notes are encrypted locally on the Counselor's device and are not accessible to SafeTalk.
+**[PARTLY SUPERSEDED]** ~~Session conversations are not permanently stored. Message data is automatically deleted upon session completion.~~ Encrypted chat messages are stored in Firestore `sessions/{id}/messages` indefinitely and decrypted in history; no 30-day purge job exists. Counselor case notes are encrypted locally on the Counselor's device and are not accessible to SafeTalk.
 
 ---
 
@@ -58,7 +57,7 @@ Peer helpers provide emotional support and active listening. They are not licens
 Licensed therapists must provide valid clinical credentials (e.g., LCSW, LPC, or equivalent) for verification. Therapists are responsible for maintaining their licensure and professional standards.
 
 ### 5.3 Payouts
-Counselors earn compensation per completed session. Payout details, rates, and schedules are documented in the Counselor dashboard. SafeTalk reserves the right to modify payout rates with 30 days' written notice.
+**[SUPERSEDED]** ~~Payout details, rates, and schedules are documented in the Counselor dashboard.~~ Bank payouts are hard-disabled (`PAYOUTS_ENABLED = false`); beta credits ₹5/min to `ledgers/{uid}.pendingPayout` as simulated accounting only, with no payable schedule or real bank transfer.
 
 ---
 
